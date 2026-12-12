@@ -283,3 +283,42 @@ export async function openMarginInvoice(sub: KeyPair, delivererPublic: Hex, requ
   return new TextDecoder().decode(await open(key, sealed, aad));
 }
 
+// ---------- pooled deliverable: one file, a key wrapped per backer ----------
+
+export const CONTENT_KEY_BYTES = 32;
+
+export function newContentKey(): Uint8Array {
+  return globalThis.crypto.getRandomValues(new Uint8Array(CONTENT_KEY_BYTES));
+}
+
+async function pooledKey(contentKey: Uint8Array, requestId: number) {
+  if (contentKey.length !== CONTENT_KEY_BYTES) throw new RangeError("content key must be 32 bytes");
+  const id = u64be(requestId);
+  return { key: await hkdf(contentKey, concat(enc.encode(DOMAIN.pooledContent), id)), aad: id };
+}
+
+export async function sealPooled(contentKey: Uint8Array, requestId: number, data: Uint8Array, nonce?: Uint8Array) {
+  const { key, aad } = await pooledKey(contentKey, requestId);
+  return seal(key, data, aad, nonce);
+}
+
+export async function openPooled(contentKey: Uint8Array, requestId: number, sealed: Uint8Array) {
+  const { key, aad } = await pooledKey(contentKey, requestId);
+  return open(key, sealed, aad);
+}
+
+/** Deliverer side: W_j, the content key sealed to one backer under P_j ‖ Z_j. */
+export async function wrapContentKey(deliverer: KeyPair, buyerPublic: Hex, preimage: Hex, ck: Uint8Array, nonce?: Uint8Array) {
+  if (ck.length !== CONTENT_KEY_BYTES) throw new RangeError("content key must be 32 bytes");
+  const { key, aad } = await contentKey(preimage, await sharedSecret(deliverer, buyerPublic), DOMAIN.wrap);
+  return seal(key, ck, aad, nonce);
+}
+
+/** Backer side, once their own payment settled and returned P_j. */
+export async function unwrapContentKey(buyer: KeyPair, delivererPublic: Hex, preimage: Hex, wrapped: Uint8Array) {
+  const { key, aad } = await contentKey(preimage, await sharedSecret(buyer, delivererPublic), DOMAIN.wrap);
+  const ck = await open(key, wrapped, aad);
+  if (ck.length !== CONTENT_KEY_BYTES) throw new Error("decryption failed");
+  return ck;
+}
+
