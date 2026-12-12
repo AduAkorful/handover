@@ -510,3 +510,50 @@ export const openThanks = (own: KeyPair, sealed: Uint8Array, circleId: string) =
 export const NOTE_BYTES = 2048;
 export const SEALED_NOTE_BYTES = 32 + NOTE_BYTES + OVERHEAD;
 
+// ---------- after the opening (§4.10) ----------
+
+/**
+ * A shelf item, sealed under the circle key C with a key of its own:
+ * AES-GCM under HKDF(C, "circles/v1/shelf" ‖ circle_id ‖ nonce). Output: nonce ‖ ciphertext.
+ */
+export async function sealShelfItem(c: Uint8Array, circleId: string, plaintext: Uint8Array, nonce = globalThis.crypto.getRandomValues(new Uint8Array(12))) {
+  if (c.length !== 32) throw new RangeError("circle key must be 32 bytes");
+  const id = circleIdBytes(circleId);
+  const key = await hkdfAesKey(c, concat(enc.encode(CIRCLE_DOMAIN.shelf), id, nonce));
+  return aeadSeal(key, plaintext, id, nonce);
+}
+
+export async function openShelfItem(c: Uint8Array, circleId: string, sealed: Uint8Array) {
+  if (c.length !== 32) throw new RangeError("circle key must be 32 bytes");
+  if (sealed.length < OVERHEAD) throw new Error("decryption failed");
+  const id = circleIdBytes(circleId);
+  const key = await hkdfAesKey(c, concat(enc.encode(CIRCLE_DOMAIN.shelf), id, sealed.subarray(0, 12)));
+  return aeadOpen(key, sealed, id);
+}
+
+/** Run it again: the next round's code and circle key, sealed under this round's C (purpose "next"). */
+export const NEXT_NOTICE_BYTES = 256;
+export const SEALED_NEXT_NOTICE_BYTES = NEXT_NOTICE_BYTES + OVERHEAD;
+/** A birthday (day and month), sealed under C (purpose "birthday"). */
+export const BIRTHDAY_BYTES = 16;
+export const SEALED_BIRTHDAY_BYTES = BIRTHDAY_BYTES + OVERHEAD;
+
+/** An invite to a letters circle started from this one, sealed to one member's identity key. Padded, so all invites are one size. */
+export const INVITE_BYTES = 512;
+export const SEALED_INVITE_BYTES = 32 + INVITE_BYTES + OVERHEAD;
+
+export const sealInvite = (memberIK: Hex, invite: Uint8Array, parentCircleId: string, o?: SealOpts) =>
+  sealTo(memberIK, pad(invite, INVITE_BYTES), CIRCLE_DOMAIN.invite, parentCircleId, undefined, o);
+
+export async function findMyInvites(own: KeyPair, invites: Uint8Array[], parentCircleId: string) {
+  return (await trialOpen(own, invites, CIRCLE_DOMAIN.invite, parentCircleId)).map((f) => unpad(f.plaintext));
+}
+
+/**
+ * Signed with an old circle's identity signing key when joining a new one with a record:
+ * binds that old membership to the new circle and the new identity key, so it can't be replayed.
+ */
+export function recordMessage(f: { circleId: string; ik: string }) {
+  return concat(enc.encode(CIRCLE_DOMAIN.record), circleIdBytes(f.circleId), fromHex(f.ik, 32));
+}
+
