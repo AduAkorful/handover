@@ -313,6 +313,44 @@ export class Driver {
     this.later(p.id, Date.now() + this.cfg.pollMs);
   }
 
+  // ---------- pooled ----------
+
+  /** A backer's payment arrived. If the pool still takes money it counts; otherwise it goes straight back. */
+  private heldPooled(p: PledgeRow, req: RequestRow, holdExpiresAt: number) {
+    const open = req.state === "AWAITING_PAYMENT" || POOL_OPEN.has(req.state);
+    tx(this.db, () => {
+      movePledge(this.db, p.id, "AWAITING_PAYMENT", "HELD", "poller", { hold_expires_at: holdExpiresAt }, {
+        held_at: Date.now(),
+        hold_expires_at: holdExpiresAt,
+        next_check_at: 0,
+      });
+      if (open) reconcilePool(this.db, this.cfg, req.id, "poller");
+      else movePledge(this.db, p.id, "HELD", "RELEASING", "poller", { request_state: req.state }, { release_reason: "closed", next_check_at: 0 });
+    });
+  }
+
+  /** Request deadlines are swept in sweepPools; a held pledge only watches its own hold. */
+  private async heldInPool(p: PledgeRow, req: RequestRow, holdGuard: boolean) {
+    const now = Date.now();
+    let release: string | null = holdGuard ? "hold_expiry" : null;
+    if (!release) {
+      const inv = await this.fiber.getInvoice(p.payment_hash);
+      if (inv && (inv.status === "Cancelled" || inv.status === "Expired")) {
+        this.log.error("held pledge's invoice changed on the node", { pledge: p.id, status: inv.status });
+        release = "node_cancelled";
+      }
+    }
+    if (release) {
+      tx(this.db, () => {
+        movePledge(this.db, p.id, "HELD", "RELEASING", holdGuard ? "scheduler" : "reconciler", undefined, { release_reason: release, next_check_at: 0 });
+        reconcilePool(this.db, this.cfg, req.id, "scheduler", now);
+      });
+      return;
+    }
+    const guardAt = p.hold_expires_at != null ? p.hold_expires_at - this.cfg.releaseMarginMs : now + this.cfg.heldPollMs;
+    this.later(p.id, Math.min(guardAt, now + this.cfg.heldPollMs));
+  }
+
   // ---------- helpers ----------
 
   private abandon(p: PledgeRow, from: "CREATED" | "AWAITING_PAYMENT", cause: Cause, detail: unknown) {
