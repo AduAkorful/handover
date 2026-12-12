@@ -626,3 +626,25 @@ export function showedUpMessage(f: { circleId: string; ik: string; handle: strin
   return concat(enc.encode(CIRCLE_DOMAIN.showedUp), circleIdBytes(f.circleId), fromHex(f.ik, 32), u8(h.length), h, u64be(f.sealedAt), fromHex(f.record, 32));
 }
 
+// ---------- proof you showed up (§4.9.6) ----------
+
+/** The hub's signed statement that a member sealed on time. `record` is the hat's record (zeros for letters circles, which have no draw). */
+export interface ShowedUp {
+  version: 1;
+  circleId: Hex;
+  ik: Hex;
+  handle: string;
+  sealedAt: number;
+  record: Hex;
+  hubPublicKey: Hex;
+  signature: Hex;
+}
+
+/** Checks a showed-up statement offline. It rests on the hub's signature alone, so it trusts the hub. */
+export async function verifyShowedUp(s: ShowedUp, trustedHubKey?: Hex): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (s.version !== 1) return { ok: false, reason: "unknown version" };
+  if (trustedHubKey && trustedHubKey.toLowerCase() !== s.hubPublicKey.toLowerCase()) return { ok: false, reason: "signed by a different hub" };
+  const msg = showedUpMessage({ circleId: s.circleId, ik: s.ik, handle: s.handle, sealedAt: s.sealedAt, record: s.record });
+  if (!(await verify(s.hubPublicKey, msg, s.signature))) return { ok: false, reason: "the hub's signature doesn't match" };
+  return { ok: true };
+}
