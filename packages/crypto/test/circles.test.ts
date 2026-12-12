@@ -168,3 +168,37 @@ test("the released opening key is checked against ρ", async () => {
   assert.ok(!(await c.openingKeyMatches("0x1234", o.publicKey)));
 });
 
+test("circle key: seals waiting cards; on-call makers get it sealed to them", async () => {
+  const C = c.newSecret32();
+  const sealed = await c.sealForCircle(C, circleId, "waiting", te.encode("Likes: maps"));
+  assert.equal(td.decode(await c.openForCircle(C, circleId, "waiting", sealed)), "Likes: maps");
+  await assert.rejects(c.openForCircle(C, circleId, "chip-in", sealed), /decryption failed/);
+  await assert.rejects(c.openForCircle(c.newSecret32(), circleId, "waiting", sealed), /decryption failed/);
+  const maker = await generateX25519();
+  const forMaker = await c.sealCircleKeyTo(maker.publicKey, C, circleId);
+  assert.deepEqual(await c.openCircleKey(maker, forMaker, circleId), C);
+});
+
+test("chip-in note: a fixed-size copy opens only for its maker, in its circle", async () => {
+  const maker = await generateX25519(), other = await generateX25519();
+  const short = await c.sealChipInNoteTo(maker.publicKey, te.encode("ink"), circleId);
+  const long = await c.sealChipInNoteTo(maker.publicKey, te.encode("Dami at the lake, in ink. ".repeat(30)), circleId);
+  assert.equal(short.length, c.SEALED_CHIP_IN_MAKER_BYTES);
+  assert.equal(long.length, c.SEALED_CHIP_IN_MAKER_BYTES);
+  assert.equal(td.decode(await c.openChipInNote(maker, short, circleId)), "ink");
+  await assert.rejects(c.openChipInNote(other, short, circleId), /decryption failed/);
+  await assert.rejects(c.openChipInNote(maker, short, c.newCircleId()), /decryption failed/);
+  // Not interchangeable with the on-call key, which uses the same key pair.
+  await assert.rejects(c.openCircleKey(maker, short, circleId), /decryption failed/);
+  assert.throws(() => c.pad(new Uint8Array(c.CHIP_IN_NOTE_BYTES), c.CHIP_IN_NOTE_BYTES), /too large/);
+});
+
+test("chip in: the honoree unwraps the content key only with r", async () => {
+  const maker = await generateX25519(), honoree = await generateX25519(), opening = await generateX25519();
+  const ck = c.newSecret32();
+  const w = await c.wrapForHonoree(maker, honoree.publicKey, opening.publicKey, circleId, 7, ck);
+  assert.deepEqual(await c.unwrapForHonoree(honoree, opening, maker.publicKey, circleId, 7, w), ck);
+  await assert.rejects(c.unwrapForHonoree(honoree, await generateX25519(), maker.publicKey, circleId, 7, w), /decryption failed/);
+  await assert.rejects(c.unwrapForHonoree(honoree, opening, maker.publicKey, circleId, 8, w), /decryption failed/);
+});
+
