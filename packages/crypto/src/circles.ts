@@ -308,3 +308,149 @@ export async function findMyCard(drawKey: KeyPair, cards: Uint8Array[], circleId
   return { index: found[0].index, card: unpad(found[0].plaintext) };
 }
 
+// ---------- pieces: tag (with hint) and body ----------
+
+export const HINT_KIND = { none: 0, text: 1, jpeg: 2, png: 3, webp: 4 } as const;
+export type Hint = { kind: "text"; text: string } | { kind: "jpeg" | "png" | "webp"; data: Uint8Array };
+
+function encodeHint(h?: Hint): { kind: number; bytes: Uint8Array } {
+  if (!h) return { kind: HINT_KIND.none, bytes: new Uint8Array(0) };
+  if (h.kind === "text") {
+    if ([...h.text].length > MAX_HINT_TEXT_CHARS) throw new RangeError(`a hint is at most ${MAX_HINT_TEXT_CHARS} characters`);
+    return { kind: HINT_KIND.text, bytes: enc.encode(h.text) };
+  }
+  if (h.data.length > MAX_HINT_IMAGE_BYTES) throw new RangeError("the hint picture is too large");
+  return { kind: HINT_KIND[h.kind], bytes: h.data };
+}
+
+function decodeHint(kind: number, bytes: Uint8Array): Hint | undefined {
+  if (kind === HINT_KIND.none) return undefined;
+  if (kind === HINT_KIND.text) return { kind: "text", text: new TextDecoder().decode(bytes) };
+  const name = (Object.keys(HINT_KIND) as (keyof typeof HINT_KIND)[]).find((k) => HINT_KIND[k] === kind);
+  if (name === "jpeg" || name === "png" || name === "webp") return { kind: name, data: bytes };
+  throw new Error("unknown hint kind");
+}
+
+/** Bytes the giver's signature covers for the hint. */
+export function hintBytes(h?: Hint): Uint8Array {
+  const { kind, bytes } = encodeHint(h);
+  return concat(u8(kind), bytes);
+}
+
+export interface PieceHeader {
+  name?: string;
+  type?: string;
+  /** Names shown: the giver's IVK and their signature (pieceSigMessage). */
+  giver?: { ivk: Hex; sig: Hex };
+  /** Names never: a reply key the giver keeps, so a thank-you note can reach them without a name (§4.10.2). */
+  reply?: Hex;
+}
+
+export interface SealedPiece {
+  /** E ‖ nonce ‖ ciphertext, exactly TAG_BYTES. */
+  tag: Uint8Array;
+  /** nonce ‖ ciphertext, a bucket size. */
+  body: Uint8Array;
+}
+
+async function pieceKeys(z: Uint8Array, zo: Uint8Array, circleId: string, E: Uint8Array, X: Uint8Array) {
+  const id = circleIdBytes(circleId);
+  return {
+    tagKey: await hkdfAesKey(z, concat(enc.encode(CIRCLE_DOMAIN.tag), id, E, X)),
+    bodyKey: await hkdfAesKey(concat(z, zo), concat(enc.encode(CIRCLE_DOMAIN.piece), id, E, X)),
+    aad: concat(id, E),
+  };
+}
+
+/**
+ * Giver side: seal a piece to the recipient's key (their draw key, or the honoree's identity
+ * key in letters circles) and the circle's opening key ρ.
+ */
+export async function sealPiece(
+  recipient: Hex,
+  openingPublic: Hex,
+  circleId: string,
+  piece: { header: PieceHeader; content: Uint8Array; hint?: Hint },
+  o: SealOpts & { bodyNonce?: Uint8Array } = {},
+): Promise<SealedPiece> {
+  if (piece.content.length > MAX_PIECE_BYTES) throw new RangeError("the piece is larger than 10 MB");
+  const e = await ephemeral(o.eph);
+  const E = fromHex(e.publicKey, 32), X = fromHex(recipient, 32);
+  const { tagKey, bodyKey, aad } = await pieceKeys(await dh(e, recipient), await dh(e, openingPublic), circleId, E, X);
+  const header = enc.encode(JSON.stringify(piece.header));
+  const plain = concat(u32be(header.length), header, piece.content);
+  const body = await aeadSeal(bodyKey, pad(plain, bucketFor(plain.length)), aad, o.bodyNonce);
+  const hint = encodeHint(piece.hint);
+  const tagPlain = concat(u8(1), await sha256(body), u8(hint.kind), u32be(hint.bytes.length), hint.bytes);
+  const tag = concat(E, await aeadSeal(tagKey, pad(tagPlain, TAG_PLAINTEXT_BYTES), aad, o.nonce));
+  return { tag, body };
+}
+
+export interface OpenedTag {
+  index: number;
+  /** SHA-256 of the body this tag goes with. */
+  bodySha256: Hex;
+  hint?: Hint;
+}
+
+/** Recipient side, any time: which tags are for me, and their hints. */
+export async function findMyTags(own: KeyPair, tags: Uint8Array[], circleId: string): Promise<OpenedTag[]> {
+  const X = fromHex(own.publicKey, 32);
+  const out: OpenedTag[] = [];
+  for (let i = 0; i < tags.length; i++) {
+    const t = tags[i];
+    if (t.length !== TAG_BYTES) continue;
+    const E = t.subarray(0, 32);
+    let z: Uint8Array;
+    try {
+      z = await dh(own, toHex(E));
+    } catch {
+      continue;
+    }
+    const id = circleIdBytes(circleId);
+    const key = await hkdfAesKey(z, concat(enc.encode(CIRCLE_DOMAIN.tag), id, E, X));
+    let plain: Uint8Array;
+    try {
+      plain = unpad(await aeadOpen(key, t.subarray(32), concat(id, E)));
+    } catch {
+      continue;
+    }
+    if (plain[0] !== 1 || plain.length < 38) throw new Error("unknown tag version");
+    const len = readU32(plain, 34);
+    if (38 + len !== plain.length) throw new Error("bad tag");
+    out.push({ index: i, bodySha256: toHex(plain.subarray(1, 33)), hint: decodeHint(plain[33], plain.subarray(38, 38 + len)) });
+  }
+  return out;
+}
+
+/** Recipient side, after the opening: needs the tag (for E), the body and the released r. */
+export async function openPiece(own: KeyPair, opening: KeyPair, circleId: string, tag: Uint8Array, body: Uint8Array) {
+  const E = tag.subarray(0, 32);
+  const X = fromHex(own.publicKey, 32);
+  const { bodyKey, aad } = await pieceKeys(await dh(own, toHex(E)), await dh(opening, toHex(E)), circleId, E, X);
+  const plain = unpad(await aeadOpen(bodyKey, body, aad));
+  const hl = readU32(plain, 0);
+  if (4 + hl > plain.length) throw new Error("bad piece");
+  const header = JSON.parse(new TextDecoder().decode(plain.subarray(4, 4 + hl))) as PieceHeader;
+  return { header, content: plain.subarray(4 + hl) };
+}
+
+/** Check that a released opening private key r is the half of ρ in the hat's record. */
+export async function openingKeyMatches(r: Hex, openingPublic: Hex): Promise<boolean> {
+  try {
+    return (await publicFromPrivate(r)).toLowerCase() === openingPublic.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/** X25519 public key from a private scalar: X25519(d, 9). */
+export async function publicFromPrivate(privateKey: Hex): Promise<Hex> {
+  const base = new Uint8Array(32);
+  base[0] = 9;
+  const pkcs8 = concat(fromHex("0x302e020100300506032b656e04220420"), fromHex(privateKey, 32));
+  const priv = await subtle.importKey("pkcs8", pkcs8, { name: "X25519" }, true, ["deriveBits"]);
+  const pub = await subtle.importKey("raw", base, { name: "X25519" }, false, []);
+  return toHex(new Uint8Array(await subtle.deriveBits({ name: "X25519", public: pub }, priv, 256)));
+}
+
