@@ -208,6 +208,19 @@ textarea.in { min-height: 130px; resize: vertical; line-height: 1.5; }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 
+/* sharing: an invitation with its QR code as the stamp */
+.share { display: grid; gap: 14px; }
+.invitation { display: grid; grid-template-columns: minmax(0, 1fr) 184px; gap: 18px; padding: 18px; background: var(--card2); border: 1px solid var(--line); border-radius: 18px; }
+.invitation .words { display: flex; flex-direction: column; gap: 6px; }
+.invitation strong { font: 400 28px/1.08 var(--display); word-spacing: .06em; overflow-wrap: anywhere; }
+.invitation .words > :last-child:not(:first-child) { margin-top: auto; }
+.share .row > .btn { flex: 1 1 auto; padding: 0 16px; }
+.stampbtn { display: block; transition: transform .2s var(--ease); }
+.stampbtn:hover { transform: rotate(-1.5deg) scale(1.02); }
+.stamp-qr { display: block; width: 100%; height: auto; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, .22)); }
+.qr-big { width: min(420px, 100%, 58vh); margin: 0 auto; }
+.iconbtn { width: 44px; min-height: 44px; padding: 0; }
+
 /* sheet (dialog) and toast */
 .scrim { position: fixed; inset: 0; z-index: 80; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
 .dialog { width: min(560px, 100%); max-height: 90vh; overflow: auto; padding: 26px; display: grid; gap: 14px; }
