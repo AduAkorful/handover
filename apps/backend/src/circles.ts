@@ -807,6 +807,231 @@ export class CircleService {
     };
   }
 
+  // ---------- backups (§4.8) ----------
+
+  /**
+   * A member whose piece didn't come posts a waiting notice. They prove it by revealing their
+   * draw key: the hub checks it is in the locked list and that no sealed piece opens for it.
+   * The hub learns this one member's seat (a disclosed leak, deliverables/29 §3).
+   */
+  async postWaiting(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "waiting");
+    const p = parse(s.payload);
+    if (c.state !== "BACKUP") throw new UserError("backups are asked for after sealing closes, before the opening", 409);
+    if (m.state !== "IN" || m.role !== "member") throw new UserError("you're not in this circle", 403);
+    if (!KEY.test(p.drawPrivate ?? "") || !KEY.test(p.backupKey ?? "") || !KEY.test(p.reviewKey ?? "")) throw new UserError("drawPrivate, backupKey and reviewKey are required");
+    const card = b64(p.card, "card");
+    if (card.length !== WAITING_CARD_BYTES) throw new UserError(`a waiting card is ${WAITING_CARD_BYTES} bytes`);
+    const drawKey = await publicFromPrivate(p.drawPrivate);
+    if (!this.lockView(cid).finalList.includes(drawKey)) throw new UserError("that draw key isn't in this circle's draw", 403);
+    const tags = (this.db.prepare("select tag from pieces where circle_id = ?").all(c.id) as { tag: Uint8Array }[]).map((r) => new Uint8Array(r.tag));
+    if ((await findMyTags({ publicKey: drawKey, privateKey: p.drawPrivate }, tags, c.cid)).length)
+      throw new UserError("a piece was sealed for you; it opens at the opening", 409);
+    const id = tx(this.db, () => {
+      if (this.circle(cid).state !== "BACKUP") throw new UserError("backups have closed", 409);
+      if (this.db.prepare("select 1 from waiting where member_id = ? or (circle_id = ? and draw_key = ?)").get(m.id, c.id, drawKey))
+        throw new UserError("you've already asked for a backup", 409);
+      // The kept promise that pays for this backup, or the person waiting if nobody makes it.
+      const funds = this.db.prepare(
+        "select id from promises where circle_id = ? and state = 'KEPT' and id not in (select promise_id from waiting) order by id limit 1",
+      ).get(c.id) as { id: number } | undefined;
+      if (!funds) {
+        // Settling a missed promise takes a moment after sealing closes: say so, and the device asks again.
+        const keeping = this.db.prepare("select 1 from promises where circle_id = ? and state = 'KEEPING'").get(c.id);
+        if (keeping) throw new UserError("the missed promise is still being kept; ask again shortly", 503);
+        // §4.10.6: someone who put down no promise missed. The notice still goes up, unpaid, for a volunteer.
+        if (!this.unpaidMissLeft(c)) throw new UserError("there's no missed promise to pay for a backup", 409);
+      }
+      try {
+        const r = this.db.prepare(
+          `insert into waiting (circle_id, member_id, draw_key, card, backup_key, review_key, promise_id, state, created_at)
+           values (?, ?, ?, ?, ?, ?, ?, 'WAITING', ?)`,
+        ).run(c.id, m.id, drawKey, card, p.backupKey, p.reviewKey, funds?.id ?? null, this.now());
+        noteCircle(this.db, c.id, "BACKUP", "api", { waiting: Number(r.lastInsertRowid), unpaid: funds ? undefined : true });
+        return { id: Number(r.lastInsertRowid), unpaid: !funds };
+      } catch (e) {
+        if (/UNIQUE/.test(String(e))) throw new UserError("you've already asked for a backup", 409);
+        throw e;
+      }
+    });
+    return { waitingId: id.id, unpaid: id.unpaid };
+  }
+
+  /**
+   * Waiting notices with no names: the card (sealed under the circle key) and what a maker is
+   * paid for each. An unpaid notice also carries its backup key, which a volunteer seals to,
+   * and once made, the volunteer's sealed piece.
+   */
+  waitingList(cid: string) {
+    const c = this.circle(cid);
+    const rows = this.db.prepare("select * from waiting where circle_id = ? order by id").all(c.id) as unknown as WaitingRow[];
+    return {
+      state: c.state,
+      waiting: rows.map((w) => ({
+        id: w.id, state: w.state, card: Buffer.from(w.card).toString("base64"), requestId: w.request_id,
+        amount: this.noticeAmount(w).toString(), unpaid: w.promise_id == null,
+        ...(w.promise_id == null ? { backupKey: w.backup_key, piece: this.volunteerPiece(w) } : {}),
+      })),
+    };
+  }
+
+  /**
+   * An unpaid notice is made by a volunteer: someone allowed to take a backup (§2.5) seals it as a
+   * piece to the notice's backup key and the opening key. Nobody is paid; it opens at the opening.
+   */
+  async volunteer(cid: string, waitingId: number, s: Signed & { makerSig?: string }) {
+    const c = this.circle(cid);
+    const p = parse(s.payload);
+    if (p.waitingId !== waitingId) throw new UserError("the payload names another notice");
+    const w = this.db.prepare("select * from waiting where id = ? and circle_id = ?").get(waitingId, c.id) as WaitingRow | undefined;
+    if (!w) throw new UserError("no such notice", 404);
+    let memberId: number | null = null, delivererId: number | null = null;
+    if (s.member != null) {
+      memberId = (await this.backupMember(c, s, w, "volunteer")).id;
+    } else {
+      const d = this.db.prepare("select id, signing_public_key from deliverers where id = ?").get(Number(p.delivererId)) as { id: number; signing_public_key: Hex } | undefined;
+      if (!d) throw new UserError("maker not found", 404);
+      await this.checkSignedBy(s, c.cid, "volunteer", d.signing_public_key, s.makerSig);
+      if (!this.db.prepare("select 1 from on_call where circle_id = ? and deliverer_id = ?").get(c.id, d.id)) throw new UserError("you're not on call for this circle", 403);
+      delivererId = d.id;
+    }
+    if (w.promise_id != null) throw new UserError("this notice is paid: take it as a backup", 409);
+    const tag = b64(p.tag, "tag"), body = b64(p.body, "body");
+    if (tag.length !== TAG_BYTES) throw new UserError(`a tag is ${TAG_BYTES} bytes`);
+    if (!BODY_SIZES.has(body.length)) throw new UserError("the body must be padded to a size bucket");
+    const blobId = storeBlob(this.db, this.cfg.blobDir, body);
+    tx(this.db, () => {
+      const cur = this.circle(cid);
+      const fresh = this.db.prepare("select state from waiting where id = ?").get(w.id) as { state: string };
+      if (cur.state !== "BACKUP" || fresh.state !== "WAITING") throw new UserError("this backup is no longer open", 409);
+      this.db.prepare(
+        "update waiting set state = 'DELIVERED', volunteer_member_id = ?, volunteer_deliverer_id = ?, volunteer_tag = ?, volunteer_body_blob_id = ? where id = ?",
+      ).run(memberId, delivererId, tag, blobId, w.id);
+      noteCircle(this.db, cur.id, "BACKUP", "api", { volunteered: w.id });
+    });
+    return { ok: true };
+  }
+
+  /**
+   * A maker takes a backup. It becomes a single request in the pay-on-delivery engine, paid by
+   * the hub from the kept promise. Allowed: members whose piece is sealed, the host, and makers
+   * on call (D3). The maker's deliverer key also signs, so nobody is signed up without consent.
+   */
+  async take(cid: string, waitingId: number, s: Signed & { makerSig?: string }) {
+    if (!this.requests) throw new UserError("backups aren't available on this hub", 501);
+    const c = this.circle(cid);
+    const p = parse(s.payload);
+    if (p.waitingId !== waitingId) throw new UserError("the payload names another notice");
+    const d = this.db.prepare("select id, signing_public_key from deliverers where id = ?").get(Number(p.delivererId)) as { id: number; signing_public_key: Hex } | undefined;
+    if (!d) throw new UserError("maker not found", 404);
+    await this.checkSignedBy(s, c.cid, "take", d.signing_public_key, s.makerSig);
+    const w = this.db.prepare("select * from waiting where id = ? and circle_id = ?").get(waitingId, c.id) as WaitingRow | undefined;
+    if (!w) throw new UserError("no such notice", 404);
+    if (w.promise_id == null) throw new UserError("this notice is unpaid: it's made by a volunteer", 409);
+    if (s.member != null) {
+      await this.backupMember(c, s, w, "take");
+    } else if (!this.db.prepare("select 1 from on_call where circle_id = ? and deliverer_id = ?").get(c.id, d.id)) {
+      throw new UserError("you're not on call for this circle", 403);
+    }
+    const now = this.now();
+    return tx(this.db, () => {
+      const cur = this.circle(cid);
+      const fresh = this.db.prepare("select state from waiting where id = ?").get(w.id) as { state: string };
+      if (cur.state !== "BACKUP" || fresh.state !== "WAITING") throw new UserError("this backup is no longer open", 409);
+      const pr = this.db.prepare("select * from promises where id = ?").get(w.promise_id!) as unknown as PromiseRow;
+      const r = this.requests!.createBackup({
+        delivererId: d.id, buyerPublicKey: w.backup_key, reviewPublicKey: w.review_key, amount: BigInt(pr.amount), payBy: cur.opens_at - HOUR,
+      }, now);
+      movePromise(this.db, pr.id, "KEPT", "PAYING_ON", "api", { backup: r.requestId }, { paid_on_to: `backup:${r.requestId}`, next_check_at: 0 });
+      this.db.prepare("update waiting set state = 'TAKEN', request_id = ? where id = ?").run(r.requestId, w.id);
+      noteCircle(this.db, cur.id, "BACKUP", "api", { taken: w.id, request: r.requestId });
+      return { requestId: r.requestId, slot: r.slot, paymentHash: r.paymentHash, deliveryDeadline: r.deliveryDeadline, backupKey: w.backup_key };
+    });
+  }
+
+  /** The backup request ended: paid → the promise is paid on; released → the notice is open again, or owed. */
+  backupEnded(pr: PromiseRow) {
+    const requestId = Number(pr.paid_on_to!.slice("backup:".length));
+    const pledge = this.db.prepare("select state from pledges where request_id = ?").get(requestId) as { state: string };
+    if (pledge.state !== "SETTLED" && pledge.state !== "RELEASED") return false;
+    tx(this.db, () => {
+      const w = this.db.prepare("select * from waiting where promise_id = ?").get(pr.id) as unknown as WaitingRow;
+      const c = this.db.prepare("select * from circles where id = ?").get(pr.circle_id) as unknown as CircleRow;
+      if (pledge.state === "SETTLED") {
+        movePromise(this.db, pr.id, "PAYING_ON", "PAID_ON", "poller", { backup: requestId });
+        this.db.prepare("update waiting set state = 'DELIVERED' where id = ?").run(w.id);
+        return;
+      }
+      movePromise(this.db, pr.id, "PAYING_ON", "KEPT", "poller", { backup_released: requestId }, { paid_on_to: null });
+      this.db.prepare("update waiting set state = ?, request_id = null where id = ?").run(c.state === "BACKUP" ? "WAITING" : "OWED", w.id);
+    });
+    return true;
+  }
+
+  /** The person waiting, once the backup deadline passed with no backup made: their invoice for the kept promise. */
+  async waitingPayout(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "waiting-payout");
+    const w = this.db.prepare("select * from waiting where member_id = ?").get(m.id) as WaitingRow | undefined;
+    if (!w || w.circle_id !== c.id) throw new UserError("you're not waiting for a backup", 404);
+    if (w.promise_id == null) throw new UserError("this notice was unpaid: there's nothing to pay out", 409);
+    if (w.state !== "OWED") throw new UserError(w.state === "PAYING" || w.state === "PAID" ? "already being paid" : "not owed yet", 409);
+    const amount = this.noticeAmount(w);
+    const invoice = await this.checkInvoice(parse(s.payload).invoice, amount);
+    return tx(this.db, () => {
+      const fresh = this.db.prepare("select state from waiting where id = ?").get(w.id) as { state: string };
+      if (fresh.state !== "OWED") throw new UserError("already being paid", 409);
+      const id = this.insertPayout(c.id, "waiting", w.id, invoice, amount);
+      movePromise(this.db, w.promise_id, "KEPT", "PAYING_ON", "api", { payout: id }, { paid_on_to: `payout:${id}` });
+      this.db.prepare("update waiting set state = 'PAYING' where id = ?").run(w.id);
+      return { payoutId: id, amount: amount.toString() };
+    });
+  }
+
+  /** What the pot holds now (every kept promise, whole), and its payout once asked for. Amounts only, no names. */
+  potView(cid: string) {
+    const c = this.circle(cid);
+    const kept = this.db.prepare("select amount from promises where circle_id = ? and state = 'KEPT'").all(c.id) as { amount: string }[];
+    const po = this.db.prepare("select state, amount from payouts where circle_id = ? and kind = 'pot' order by id desc limit 1").get(c.id) as
+      { state: string; amount: string } | undefined;
+    return { amount: kept.reduce((n, k) => n + BigInt(k.amount), 0n).toString(), kept: kept.length, payout: po ?? null };
+  }
+
+  /** Pot rule: after the opening, the host's invoice for every kept promise, whole. */
+  async setPot(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "pot");
+    if (m.id !== c.host_member_id) throw new UserError("only the host keeps the pot", 403);
+    if (this.settingsOf(c).miss !== "pot") throw new UserError("this circle has no pot", 409);
+    if (c.state !== "OPENED") throw new UserError("the pot is paid after the opening", 409);
+    const kept = this.db.prepare("select id, amount from promises where circle_id = ? and state = 'KEPT'").all(c.id) as { id: number; amount: string }[];
+    if (!kept.length) throw new UserError("the pot is empty", 409);
+    const amount = kept.reduce((n, k) => n + BigInt(k.amount), 0n);
+    const invoice = await this.checkInvoice(parse(s.payload).invoice, amount);
+    return tx(this.db, () => {
+      const id = this.insertPayout(c.id, "pot", null, invoice, amount);
+      for (const k of kept) movePromise(this.db, k.id, "KEPT", "PAYING_ON", "api", { payout: id }, { paid_on_to: `payout:${id}` });
+      this.db.prepare("update circles set pot_invoice = ? where id = ?").run(invoice.address, c.id);
+      return { payoutId: id, amount: amount.toString() };
+    });
+  }
+
+  /** A payout ended: paid → its promises are paid on; failed → they're kept again, and a person waiting is owed again. */
+  payoutEnded(payoutId: number, paid: boolean, detail: unknown) {
+    tx(this.db, () => {
+      const po = this.db.prepare("select * from payouts where id = ?").get(payoutId) as unknown as PayoutRow;
+      this.db.prepare("update payouts set state = ? where id = ?").run(paid ? "PAID" : "FAILED", po.id);
+      const linked = this.db.prepare("select id from promises where paid_on_to = ? and state = 'PAYING_ON'").all(`payout:${po.id}`) as { id: number }[];
+      for (const p of linked) {
+        if (paid) movePromise(this.db, p.id, "PAYING_ON", "PAID_ON", "poller", detail);
+        else movePromise(this.db, p.id, "PAYING_ON", "KEPT", "poller", detail, { paid_on_to: null });
+      }
+      if (po.waiting_id) this.db.prepare("update waiting set state = ? where id = ?").run(paid ? "PAID" : "OWED", po.waiting_id);
+      if (po.kind === "pot" && !paid) this.db.prepare("update circles set pot_invoice = null where id = ?").run(po.circle_id);
+    });
+  }
+
   // ---------- helpers ----------
 
   /**
