@@ -50,3 +50,51 @@ export const home: Page = async (_, ctx) => {
   ];
 };
 
+export const profile: Page = async ([handle], ctx) => {
+  let p, rev;
+  try {
+    [p, rev] = await Promise.all([api.profile(handle), verifiedReviews(api, handle)]);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404)
+      return [h("section", null, h("h1", null, "No one here."), h("p", { class: "lede" }, `There's no page at @${handle}. Check the spelling, or `, h("a", { href: "#/" }, "look again"), "."))];
+    throw e;
+  }
+  const closed = p.freeSlots === 0;
+  return [h("div", { class: "cgrid maker" },
+    h("section", null,
+      h("div", { class: "who" }, avatar(p.handle), h("p", { class: "eyebrow" }, `@${p.handle}`)),
+      h("h1", null, p.displayName),
+      h("p", { class: "lede" }, rev.verifiedCount
+        ? `${stars(Math.round(rev.verifiedAverage!))} ${rev.verifiedAverage} from ${plural(rev.verifiedCount, "verified review")}`
+        : "New here. No reviews yet."),
+      h("ul", { class: "points" },
+        h("li", null, icon("coin"), h("span", null, "Your money is set aside when you ask, and moves only when the work lands with you.")),
+        h("li", null, icon("back"), h("span", null, "Nothing arrives in time? It comes back by itself.")),
+        h("li", null, icon("lock"), h("span", null, "Only you can open what they deliver."))),
+    ),
+    h("div", { class: "col2" },
+    p.offers.length
+      ? sheet("white",
+          h("div", { class: "sheethead" }, h("span", null, "On offer"), h("span", null, closed ? "Fully booked" : "Pay on delivery")),
+          h("ul", { class: "list" }, p.offers.map((o) => h("li", null,
+            h("div", { class: "head" }, h("span", null, o.title), h("span", { class: "price" }, o.goal ? `${ckb(o.goal)} goal` : ckb(o.price))),
+            o.description ? h("p", null, o.description) : null,
+            h("span", { class: "tag" }, o.goal ? `For a group, ${ckb(o.price)} or more each. Delivered within ${span(o.delivery_window)} of reaching the goal, or nobody pays` : `Delivered within ${span(o.delivery_window)}, or you pay nothing`),
+            closed ? null : o.pooled ? h("p", { class: "note" }, "To ask for this, start letters for someone and turn on chip in.") : h("a", { class: "btn", href: `#/@${p.handle}/ask/${o.id}` }, "Ask for this"),
+          ))),
+        )
+      : h("p", { class: "lede" }, "Nothing on offer yet."),
+    rev.reviews.length ? sheet("white",
+      h("div", { class: "sheethead" }, h("span", null, "Reviews"), h("span", null, "From paid deliveries only")),
+      h("ul", { class: "list" }, rev.reviews.map(({ receipt, preview, check }) => h("li", null,
+        h("span", { class: "stars", "aria-label": `${receipt.review!.rating} of 5` }, stars(receipt.review!.rating)),
+        receipt.review!.text ? h("p", { class: "quote" }, receipt.review!.text) : null,
+        preview ? h("div", { class: "preview" }, h("span", { class: "tag" }, "A peek at what was delivered"), show(preview.mime, preview.data, ctx.cleanup)) : null,
+        check.ok
+          ? h("a", { class: "tag ok", href: `#/receipt/${receipt.requestId}` }, `Verified purchase · ${when(receipt.deliveredAt)} · see receipt`)
+          : h("span", { class: "tag bad" }, "This review couldn't be verified"),
+      ))),
+    ) : null)),
+  ];
+};
+
