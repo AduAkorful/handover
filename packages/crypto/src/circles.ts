@@ -579,3 +579,50 @@ export async function unwrapForHonoree(honoree: KeyPair, opening: KeyPair, maker
   return ck;
 }
 
+// ---------- signed messages ----------
+
+/** Every write to the hub, signed by the member's IVK. */
+export async function actionMessage(f: { circleId: string; action: string; body: Uint8Array; time: number }) {
+  const a = enc.encode(f.action);
+  return concat(enc.encode(CIRCLE_DOMAIN.action), circleIdBytes(f.circleId), u8(a.length), a, await sha256(f.body), u64be(f.time));
+}
+
+/** Shuffler j: "I turned this list into that one." */
+export function roundMessage(f: { circleId: string; attempt: number; round: number; inputHash: string; outputHash: string }) {
+  return concat(enc.encode(CIRCLE_DOMAIN.round), circleIdBytes(f.circleId), u8(f.attempt), u8(f.round), fromHex(f.inputHash, 32), fromHex(f.outputHash, 32));
+}
+
+/** Every member: go (ok) or no-go over the final list. */
+export function goMessage(f: { circleId: string; attempt: number; ok: boolean; finalHash: string }) {
+  return concat(enc.encode(CIRCLE_DOMAIN.go), circleIdBytes(f.circleId), u8(f.attempt), u8(f.ok ? 1 : 0), fromHex(f.finalHash, 32));
+}
+
+/** The hat's record, written to CKB: commits to the final list, the opening key ρ, the time and the count. */
+export async function hatRecord(f: { circleId: string; finalHash: string; openingPublic: string; opensAt: number; n: number }): Promise<Hex> {
+  return toHex(await sha256(concat(
+    enc.encode(CIRCLE_DOMAIN.hat), circleIdBytes(f.circleId), fromHex(f.finalHash, 32), fromHex(f.openingPublic, 32), u64be(f.opensAt), u16be(f.n),
+  )));
+}
+
+/** Names shown: "this draw key was mine". Signed by IVK after the opening. */
+export function claimMessage(f: { circleId: string; drawKey: string }) {
+  return concat(enc.encode(CIRCLE_DOMAIN.claim), circleIdBytes(f.circleId), fromHex(f.drawKey, 32));
+}
+
+/** Names shown: the giver signs what they made, for whom, with which hint. Goes inside the body. */
+export async function pieceSigMessage(f: { circleId: string; recipient: string; content: Uint8Array; hint?: Hint }) {
+  return concat(enc.encode(CIRCLE_DOMAIN.pieceSig), circleIdBytes(f.circleId), fromHex(f.recipient, 32), await sha256(f.content), await sha256(hintBytes(f.hint)));
+}
+
+/** Signed by the maker of a chip-in gift: W_h is for this honoree and this opening (§4.9.3). */
+export async function giftMessage(f: { circleId: string; requestId: number; ciphertextSha256: string; wrappedKey: Uint8Array; honoreeIK: string; openingPublic: string }) {
+  return concat(enc.encode(CIRCLE_DOMAIN.gift), circleIdBytes(f.circleId), u64be(f.requestId), fromHex(f.ciphertextSha256, 32),
+    await sha256(f.wrappedKey), fromHex(f.honoreeIK, 32), fromHex(f.openingPublic, 32));
+}
+
+/** Signed by the hub: this member sealed on time. */
+export function showedUpMessage(f: { circleId: string; ik: string; handle: string; sealedAt: number; record: string }) {
+  const h = enc.encode(f.handle);
+  return concat(enc.encode(CIRCLE_DOMAIN.showedUp), circleIdBytes(f.circleId), fromHex(f.ik, 32), u8(h.length), h, u64be(f.sealedAt), fromHex(f.record, 32));
+}
+
