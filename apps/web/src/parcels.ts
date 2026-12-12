@@ -115,3 +115,64 @@ export function loopScene(o: RingSpec, w: number, ht: number): SVGElement {
   return svg;
 }
 
+// ---------- cards ----------
+
+export type Kind = "exchange" | "gifts" | "feedback" | "own" | "questions" | "capsule";
+
+/** One thing on the shelf, standing on (0, 0) and about `u` tall. */
+function thing(kind: Kind, i: number, name: string, u: number, opened: boolean): SVGElement {
+  const c = tones(name), g = s("g", {});
+  const rule = (x: number, y: number, w: number, o = .4, col = INK) => s("path", { d: `M${x} ${y}h${w}`, stroke: col, "stroke-width": 1.4, opacity: o, "stroke-linecap": "round" });
+  if (kind === "gifts" || kind === "own") return parcel({ name, sealed: !opened }, u * [.74, .9, .64, .8, .7][i % 5], opened ? "opened" : "shut", i + 1);
+  if (kind === "feedback" || kind === "questions") {
+    const w = u * .72, h = u * (kind === "feedback" ? .98 : .94);
+    g.append(s("rect", { x: -w / 2, y: -h, width: w, height: h, rx: kind === "questions" ? 7 : 2, fill: kind === "questions" ? c.face : "#FFFDF9", ...edge }));
+    if (kind === "questions") g.append(words("?", 0, -h * .3, `400 ${(h * .62).toFixed(0)}px var(--display)`, INK));
+    else {
+      for (let k = 0; k < 5; k++) g.append(rule(-w * .36, -h * (.84 - k * .14), w * [.6, .72, .5, .7, .36][k], .32));
+      g.append([
+        s("path", { d: `M${-w * .06} ${-h * .2}l${w * .12} ${h * .09}l${w * .26} ${-h * .24}`, fill: "none", stroke: WAX, "stroke-width": 3, "stroke-linecap": "round", "stroke-linejoin": "round" }),
+        s("ellipse", { cx: -w * .04, cy: -h * .56, rx: w * .34, ry: h * .1, fill: "none", stroke: WAX, "stroke-width": 2.2, transform: `rotate(-4 0 ${-h * .56})` }),
+        s("path", { d: `M${-w * .36} ${-h * .51}q${w * .09} ${-h * .05} ${w * .18} 0t${w * .18} 0t${w * .18} 0`, fill: "none", stroke: WAX, "stroke-width": 2.2, "stroke-linecap": "round" }),
+      ][i % 3]);
+      g.append(s("path", { d: `M${w * .5 - u * .16} ${-h}l${u * .16} ${u * .16}h${-u * .16}z`, fill: c.lid, ...edge }));
+    }
+    return g;
+  }
+  if (kind === "capsule") {
+    const w = u * .7, h = u * .86;
+    g.append(s("path", { d: `M${-w * .34} ${-h}V${-h * .9}Q${-w / 2} ${-h * .84} ${-w / 2} ${-h * .7}V${-h * .1}Q${-w / 2} 0 ${-w * .38} 0H${w * .38}Q${w / 2} 0 ${w / 2} ${-h * .1}V${-h * .7}Q${w / 2} ${-h * .84} ${w * .34} ${-h * .9}V${-h}z`, fill: "#FFFDF9", "fill-opacity": .65, ...edge }));
+    [[-.2, -.16, -14], [.16, -.14, 10], [-.04, -.36, 4], [.2, -.46, -22], [-.22, -.5, 18]].forEach(([x, y, t], k) => g.append(s("rect", { x: -w * .17, y: -h * .06, width: w * .34, height: h * .13, rx: 1.5, fill: tones(`${name}${k}`).face, ...edge, transform: `translate(${w * x} ${h * y}) rotate(${t})` })));
+    g.append(s("rect", { x: -w * .4, y: -h - u * .13, width: w * .8, height: u * .15, rx: 3, fill: c.lid, ...edge }));
+    return g;
+  }
+  // The exchange: a book, a record, a framed picture, a zine, a parcel.
+  switch (i % 5) {
+    case 0: { const w = u * .64, h = u * .9; g.append(s("rect", { x: -w / 2, y: -h, width: w, height: h, rx: 3, fill: c.face, ...edge }), s("rect", { x: -w / 2, y: -h, width: w * .16, height: h, rx: 2, fill: c.deep, ...edge }), s("rect", { x: -w * .2, y: -h * .84, width: w * .56, height: h * .3, rx: 2, fill: PAPER, ...edge }), rule(-w * .1, -h * .73, w * .36), rule(-w * .1, -h * .65, w * .22)); break; }
+    case 1: { const w = u * .86; g.append(s("circle", { cx: w * .34, cy: -w / 2, r: w * .43, fill: "#2A0B14", ...edge }), s("circle", { cx: w * .34, cy: -w / 2, r: w * .3, fill: "none", stroke: "#fff", opacity: .2 }), s("rect", { x: -w * .62, y: -w, width: w, height: w, rx: 2, fill: c.face, ...edge }), s("circle", { cx: -w * .12, cy: -w * .5, r: w * .26, fill: WAX, ...edge }), s("path", { d: `M${-w * .62} ${-w * .5}h${w * .24}M${w * .14} ${-w * .5}h${w * .24}`, ...edge })); break; }
+    case 2: { const w = u * .78, h = u; g.append(s("rect", { x: -w / 2, y: -h, width: w, height: h, rx: 2, fill: "#D6A24A", ...edge }), s("rect", { x: -w * .36, y: -h * .88, width: w * .72, height: h * .76, fill: c.face, ...edge }), s("circle", { cx: w * .14, cy: -h * .66, r: w * .1, fill: PAPER, ...edge }), s("path", { d: `M${-w * .36} ${-h * .12}V${-h * .34}L${-w * .12} ${-h * .54}L${w * .1} ${-h * .3}L${w * .2} ${-h * .4}L${w * .36} ${-h * .24}V${-h * .12}z`, fill: c.deep, ...edge })); break; }
+    case 3: { const w = u * .66, h = u * .8; g.append(s("path", { d: `M0 ${-h}L${w * .56} ${-h * 1.06}V${-h * .06}L0 0z`, fill: c.lid, ...edge }), s("path", { d: `M0 ${-h}L${-w * .56} ${-h * 1.06}V${-h * .06}L0 0z`, fill: PAPER, ...edge }), rule(-w * .44, -h * .78, w * .3), rule(-w * .44, -h * .64, w * .22), s("path", { d: blob(w * .28, -h * .55, w * .14, 2, .1), fill: WAX })); break; }
+    default: return parcel({ name, sealed: true }, u * .7, "shut", i + 1);
+  }
+  return g;
+}
+
+/**
+ * The card picture for a loop circle or a template: up to five of the things people make in this
+ * kind of circle, in their makers' colours, on one red thread. Free places are dashed.
+ */
+export function shelf(kind: Kind, names: string[], opened: boolean, w = 240, ht = 150): SVGElement {
+  const svg = s("svg", { viewBox: `0 0 ${w} ${ht}`, "aria-hidden": "true" });
+  const items: (string | null)[] = names.slice(0, 5);
+  while (items.length < 3) items.push(null);
+  const n = items.length, u = Math.min(ht * .52, (w * .84) / n * 1.12), base = ht * .8, gap = Math.min(u * .98, (w - u * 1.15) / Math.max(1, n - 1));
+  const y = base - u * .3;
+  svg.append(s("path", { d: `M${-w} ${y}Q${-w * .4} ${y + u * .5} -6 ${y + 10}C${w * .12} ${y - u * .9} ${w * .2} ${y + u * .5} ${w * .34} ${y - u * .3}S${w * .52} ${y - u * 1.15} ${w * .5} ${y - u * .75}S${w * .62} ${y} ${w * .74} ${y - u * .5}S${w * .92} ${y + u * .2} ${w + 6} ${y - u * .25}T${w * 1.5} ${y}T${w * 2} ${y}`, fill: "none", stroke: "var(--thread)", "stroke-width": 2.2, "stroke-linecap": "round" }));
+  items.forEach((name, i) => {
+    const e = name == null ? parcel({ empty: true }, u * .7, "shut", 1) : thing(kind, i, name, u, opened);
+    const tilt = kind === "feedback" || kind === "questions" ? [-7, 3, 8, -4, 6][i] : kind === "exchange" ? [-4, 0, 3, 0, 0][i] : 0;
+    e.setAttribute("transform", `translate(${(w / 2 + (i - (n - 1) / 2) * gap).toFixed(1)} ${base.toFixed(1)}) rotate(${tilt})`);
+    svg.append(e);
+  });
+  return svg;
+}
