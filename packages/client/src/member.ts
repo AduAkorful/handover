@@ -189,6 +189,121 @@ export class Member {
     return (this.opts.now ?? Date.now)();
   }
 
+  // ---------- starting and joining ----------
+
+  /** The host starts a circle: makes its id, circle key and their own keys here, then pays their promise. */
+  static async create(api: HandoverApi, store: SecretStore, payer: Payer, p: CreateCircle, opts: MemberOptions = {}) {
+    const cid = cc.newCircleId();
+    const circleKey = toHex(cc.newSecret32());
+    const ik = await generateX25519(), ivk = await generateEd25519();
+    const payload = {
+      cid, name: p.name, template: p.template, settings: p.settings, promiseAmount: p.promiseShannons.toString(),
+      joinBy: p.joinBy, sealBy: p.sealBy, opensAt: p.opensAt, host: { handle: p.handle, ik: ik.publicKey, ivk: ivk.publicKey },
+      ...(p.honoree ? { honoree: { handle: p.honoree } } : {}),
+      ...(p.after ? { after: p.after } : {}),
+    };
+    const r = await api.circles.create(await signedBy(ivk, cid, "create", payload, (opts.now ?? Date.now)()));
+    const m = await Member.save(api, store, payer, {
+      cid, memberId: r.memberId, handle: p.handle, role: "member", circleKey, ik, ivk, draws: {}, onions: [], wentGo: {}, card: p.card,
+      createdAt: Date.now(),
+    }, opts);
+    await m.payPromise(r);
+    return { member: m, code: r.code, honoreeCode: r.honoreeCode, circleKey };
+  }
+
+  /**
+   * Someone with the invite link joins. The honoree of a letters circle also gives their honoree code.
+   * `record`: old memberships on this device; where the circle lowers the promise for a record, each
+   * one's statement goes with a signature binding it to this circle and the new key (§4.10.6).
+   */
+  static async join(
+    api: HandoverApi, store: SecretStore, payer: Payer,
+    p: { code: string; circleKey: Hex | null; handle: string; card?: string; honoreeCode?: string; record?: Member[] },
+    opts: MemberOptions = {},
+  ) {
+    const pub = await api.circles.byCode(p.code);
+    const ik = await generateX25519(), ivk = await generateEd25519();
+    const role = p.honoreeCode ? "honoree" as const : "member" as const;
+    const record = pub.settings.record && p.record?.length ? await Promise.all(p.record.map((m) => m.recordEntry(pub.cid, ik.publicKey))) : null;
+    const payload = {
+      handle: p.handle, ik: ik.publicKey, ivk: ivk.publicKey, ...(p.honoreeCode ? { role, honoreeCode: p.honoreeCode } : {}), ...(record ? { record } : {}),
+    };
+    const r = await api.circles.join(pub.cid, await signedBy(ivk, pub.cid, "join", payload, (opts.now ?? Date.now)()));
+    const m = await Member.save(api, store, payer, {
+      cid: pub.cid, memberId: r.memberId, handle: p.handle, role, circleKey: p.circleKey, ik, ivk, draws: {}, onions: [], wentGo: {},
+      card: p.card, createdAt: Date.now(),
+    }, opts);
+    await m.payPromise(r);
+    m.joined = { recordCount: r.recordCount ?? 0, share: r.share ?? 1 };
+    return m;
+  }
+
+  /** At joining: how many of the presented statements counted, and the share of the promise put down (1, 0.5 or 0). */
+  joined?: { recordCount: number; share: number };
+
+  static async load(api: HandoverApi, store: SecretStore, payer: Payer, cid: string, opts: MemberOptions = {}) {
+    const s = await store.get<CircleSecrets>(CIRCLE_KEYS.circle(cid));
+    if (!s) throw new Error(`this device isn't in circle ${cid}`);
+    const m = new Member(api, store, payer, s, opts);
+    const me = (await m.view()).members.find((x) => x.id === s.memberId);
+    if (me && (me.ik !== s.ik.publicKey || me.ivk !== s.ivk.publicKey)) throw new VerificationError("the hub's keys for you don't match this device");
+    return m;
+  }
+
+  private static async save(api: HandoverApi, store: SecretStore, payer: Payer, s: CircleSecrets, opts: MemberOptions) {
+    // Saved before paying: losing the keys after joining would strand this member's seat.
+    await store.set(CIRCLE_KEYS.circle(s.cid), s);
+    return new Member(api, store, payer, s, opts);
+  }
+
+  private async persist() {
+    await this.store.set(CIRCLE_KEYS.circle(this.s.cid), this.s);
+  }
+
+  private async payPromise(r: PromiseResult) {
+    if (r.invoice) await this.payer.pay(r.invoice);
+  }
+
+  /** A promise link that lapsed (or a payment that came back) before sign-ups close: get a new one and pay it. */
+  async renewPromise() {
+    const r = await this.api.circles.promise(this.cid, await this.signed("promise", {}));
+    await this.payPromise(r);
+    return r;
+  }
+
+  /** Before the draw: write or change the request card. It is sealed and posted after the draw. */
+  async setCard(text: string) {
+    if (te.encode(text).length > cc.CARD_BYTES - 1) throw new RangeError("the card is too long");
+    if (this.s.cardPosted) throw new Error("your card is already sealed");
+    this.s.card = text;
+    await this.persist();
+  }
+
+  /** The circle page. A letters circle leaves its writers out unless a writer signs for them. */
+  async view(): Promise<CircleView> {
+    const v = await this.api.circles.view(this.cid, this.memberId);
+    if (!v.hidden || this.s.role !== "member") return v;
+    try {
+      return await this.api.circles.viewAs(this.cid, await this.signed("view", {}));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 403) return v; // no longer in the circle
+      throw e;
+    }
+  }
+
+  /** This member's own state: their promise, and their waiting notice if their piece didn't come. */
+  async mine() {
+    return this.api.circles.me(this.cid, await this.signed("mine", {}));
+  }
+
+  leave() {
+    return this.signed("leave", {}).then((b) => this.api.circles.leave(this.cid, b));
+  }
+
+  cancel() {
+    return this.signed("cancel", {}).then((b) => this.api.circles.cancel(this.cid, b));
+  }
+
   // ---------- signing ----------
 
   private signed(action: string, payload: unknown) {
