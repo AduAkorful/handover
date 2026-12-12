@@ -238,6 +238,41 @@ textarea.in { min-height: 130px; resize: vertical; line-height: 1.5; }
 .shelfart { height: 180px; border-radius: 18px; overflow: hidden; background: radial-gradient(ellipse 62% 58% at 50% 50%, var(--glow), transparent) var(--band); }
 .mini { overflow: hidden; }
 
+/* start */
+.tgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
+.tc { display: grid; grid-template-rows: auto auto 1fr; gap: 8px; padding: 16px; text-align: left; color: var(--ink); text-decoration: none; }
+.tc .mini { height: 120px; background: radial-gradient(ellipse 62% 58% at 50% 50%, var(--glow), transparent) var(--band); border-radius: 18px; }
+.tc.later { opacity: .6; box-shadow: none; }
+.setup { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); gap: 22px; align-items: start; }
+.setup { grid-template-rows: auto 1fr; }
+.setup > .card.pad { grid-row: 1 / 3; }
+.setup .spv { display: grid; gap: 18px; padding: 20px; }
+.setup .create { align-self: start; display: grid; gap: 10px; }
+.setup .create .err:not(:empty) { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+.setup .spv .stage { min-height: 300px; }
+.sum { font-size: 15px; line-height: 1.55; color: var(--muted); margin: 0; }
+.srow { padding: 18px 0; border-top: 1px solid var(--rule); display: grid; gap: 10px; }
+.srow:first-child { border-top: 0; padding-top: 4px; }
+.dates { list-style: none; margin: 0; padding: 0; display: grid; }
+.dates li { position: relative; display: flex; justify-content: space-between; gap: 12px; padding: 7px 0 7px 26px; font-size: 15px; }
+.dates li::before { content: ""; position: absolute; left: 4px; top: 13px; width: 11px; height: 11px; border-radius: 50%; background: var(--card); box-shadow: inset 0 0 0 2px var(--thread); z-index: 1; }
+.dates li:last-child::before { background: var(--thread); }
+.dates li:not(:last-child)::after { content: ""; position: absolute; left: 8.5px; top: 18px; bottom: -18px; width: 2px; background: var(--thread); }
+.dates b { font-weight: 650; } .dates span { color: var(--muted); text-align: right; }
+.points { list-style: none; margin: 0; padding: 14px 0 0; border-top: 1px solid var(--rule); display: grid; gap: 12px; font-size: 15px; line-height: 1.45; color: var(--muted); }
+.points li { display: flex; gap: 10px; align-items: flex-start; }
+.points svg { color: var(--ink); margin-top: 1px; }
+.when { display: grid; gap: 8px; }
+.when .field { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; gap: 12px; }
+.when .field > span { margin: 0; font-weight: 500; }
+.moreset { border-top: 1px solid var(--rule); padding-top: 18px; }
+.moreset > summary { display: grid; gap: 2px; list-style: none; padding-right: 28px; position: relative; }
+.moreset > summary::after, .fold > summary::after { content: ""; margin-left: auto; width: 9px; height: 9px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg); transition: transform .2s; flex: none; }
+.moreset > summary::after { position: absolute; right: 8px; top: 14px; }
+.moreset[open] > summary::after, .fold[open] > summary::after { transform: rotate(225deg); }
+summary::-webkit-details-marker { display: none; }
+.srow > h3 { font-family: var(--body); font-weight: 700; font-size: 16px; letter-spacing: 0; }
+
 /* sheet (dialog) and toast */
 .scrim { position: fixed; inset: 0; z-index: 80; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
 .dialog { width: min(560px, 100%); max-height: 90vh; overflow: auto; padding: 26px; display: grid; gap: 14px; }
