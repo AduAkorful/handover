@@ -1120,6 +1120,188 @@ export class CircleService {
     return { version: 1, ...f, hubPublicKey: this.hubKey.publicKey, signature: await sign(this.hubKey, showedUpMessage(f)) };
   }
 
+  // ---------- after the opening (§4.10) ----------
+
+  /**
+   * Put a piece you received on the shelf, sealed again under the circle key. The hub checks the
+   * size (a piece bucket, at most the circle's largest; exactly that in names-never circles) and
+   * that you shelve no more than you received. It can't see which piece it is.
+   */
+  async postShelf(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "shelf");
+    if (c.state !== "OPENED") throw new UserError("the shelf opens after the opening", 409);
+    if (m.state !== "IN") throw new UserError("you're not in this circle", 403);
+    const item = b64(parse(s.payload).item, "item");
+    const max = this.shelfBucket(c);
+    if (!BODY_SIZES.has(item.length) || item.length > max) throw new UserError(`a shelf item is padded to a piece size, at most ${max} bytes`);
+    if (this.settingsOf(c).names === "never" && item.length !== max) throw new UserError(`in this circle a shelf item is padded to ${max} bytes`);
+    const blobId = storeBlob(this.db, this.cfg.blobDir, item);
+    const now = this.now();
+    const id = tx(this.db, () => {
+      const live = this.db.prepare("select count(*) n from shelf where circle_id = ? and member_id = ? and removed_at is null").get(c.id, m.id) as { n: number };
+      if (live.n >= this.piecesReceived(c, m)) throw new UserError("you've shelved everything you received", 409);
+      const r = this.db.prepare("insert into shelf (circle_id, member_id, blob_id, size_bucket, posted_at) values (?, ?, ?, ?, ?)").run(c.id, m.id, blobId, item.length, now);
+      return Number(r.lastInsertRowid);
+    });
+    return { id };
+  }
+
+  /** The shelf: live items' bodies by SHA-256 (served with the pieces), and the size names-never items pad to. No names. */
+  shelf(cid: string) {
+    const c = this.circle(cid);
+    const rows = this.db.prepare(
+      "select s.id, s.posted_at, b.sha256 from shelf s join blobs b on b.id = s.blob_id where s.circle_id = ? and s.removed_at is null order by s.id",
+    ).all(c.id) as { id: number; posted_at: number; sha256: string }[];
+    return { bucket: this.shelfBucket(c), items: rows.map((r) => ({ id: r.id, body: r.sha256, postedAt: r.posted_at })) };
+  }
+
+  /** Take your own item down. */
+  async removeShelf(cid: string, id: number, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "shelf-remove");
+    if (parse(s.payload).id !== id) throw new UserError("the payload names another item");
+    const r = this.db.prepare("update shelf set removed_at = ? where id = ? and circle_id = ? and member_id = ? and removed_at is null").run(this.now(), id, c.id, m.id);
+    if (r.changes !== 1) throw new UserError("that isn't one of your shelf items", 404);
+    return { ok: true };
+  }
+
+  /**
+   * A thank-you note, padded to 2 KB and sealed to the giver (key-private). The hub learns that a
+   * member said thank you, never to whom. A note to a backup maker names the backup request and
+   * goes to that maker's inbox; the hub already knows that pair (D7).
+   */
+  async postNote(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "note");
+    if (c.state !== "OPENED") throw new UserError("thank-you notes are sent after the opening", 409);
+    if (m.state !== "IN") throw new UserError("you're not in this circle", 403);
+    const p = parse(s.payload);
+    const note = b64(p.note, "note");
+    if (note.length !== SEALED_NOTE_BYTES) throw new UserError(`a sealed note is ${SEALED_NOTE_BYTES} bytes`);
+    const requestId = p.requestId == null ? null : Number(p.requestId);
+    if (requestId != null && !this.db.prepare("select 1 from waiting where member_id = ? and request_id = ? and state = 'DELIVERED'").get(m.id, requestId))
+      throw new UserError("that isn't a backup made for you", 403);
+    const now = this.now();
+    tx(this.db, () => {
+      const sent = this.db.prepare("select count(*) n from notes where circle_id = ? and member_id = ?").get(c.id, m.id) as { n: number };
+      if (sent.n >= this.piecesReceived(c, m)) throw new UserError("one thank-you per piece received", 409);
+      this.db.prepare("insert into notes (circle_id, member_id, request_id, blob, posted_at) values (?, ?, ?, ?, ?)").run(c.id, m.id, requestId, note, now);
+    });
+    return { ok: true };
+  }
+
+  /** The circle's notes, ordered by hash so nothing says who sent which. Every giver trial-opens them all. */
+  notes(cid: string) {
+    const c = this.circle(cid);
+    const rows = this.db.prepare("select blob from notes where circle_id = ? and request_id is null").all(c.id) as { blob: Uint8Array }[];
+    return { notes: sortByHash(rows.map((r) => Buffer.from(r.blob))).map((b) => b.toString("base64")) };
+  }
+
+  /** A backup maker's inbox for one backup: the notes sealed to their key, and the circle they're from. */
+  thanksFor(requestId: number) {
+    const w = this.db.prepare("select circle_id from waiting where request_id = ?").get(requestId) as { circle_id: number } | undefined;
+    if (!w) throw new UserError("no backup with that request", 404);
+    const c = this.db.prepare("select cid from circles where id = ?").get(w.circle_id) as { cid: Hex };
+    const rows = this.db.prepare("select blob from notes where request_id = ? order by id").all(requestId) as { blob: Uint8Array }[];
+    return { cid: c.cid, notes: rows.map((r) => Buffer.from(r.blob).toString("base64")) };
+  }
+
+  /**
+   * Run it again: the host links a new round (created with `after` naming this circle) and posts
+   * its code and circle key, sealed under this circle's key. Nobody is carried over.
+   */
+  async postNext(cid: string, s: Signed) {
+    return this.hostAction(cid, s, "next", (c) => {
+      const p = parse(s.payload);
+      if (c.state !== "OPENED") throw new UserError("a circle runs again after its opening", 409);
+      const notice = b64(p.notice, "notice");
+      if (notice.length !== SEALED_NEXT_NOTICE_BYTES) throw new UserError(`a next-round notice is ${SEALED_NEXT_NOTICE_BYTES} bytes`);
+      const child = this.circle(String(p.child ?? ""));
+      if (child.after_circle_id !== c.id) throw new UserError("the new round must be made after this circle", 409);
+      if (child.state !== "OPEN") throw new UserError("the new round's sign-ups have closed", 409);
+      if (child.template !== c.template || this.settingsOf(child).who !== this.settingsOf(c).who) throw new UserError("the new round must be the same kind of circle", 409);
+      if (this.db.prepare("select 1 from next_rounds where circle_id = ? or child_circle_id = ?").get(c.id, child.id))
+        throw new UserError("this circle already runs again", 409);
+      this.db.prepare("insert into next_rounds (circle_id, child_circle_id, blob, posted_at) values (?, ?, ?, ?)").run(c.id, child.id, notice, this.now());
+      noteCircle(this.db, c.id, c.state, "api", { next: child.cid });
+    });
+  }
+
+  /** The next round's notice, sealed under this circle's key, or null. */
+  next(cid: string) {
+    const c = this.circle(cid);
+    const r = this.db.prepare("select blob from next_rounds where circle_id = ?").get(c.id) as { blob: Uint8Array } | undefined;
+    return { notice: r ? Buffer.from(r.blob).toString("base64") : null };
+  }
+
+  /**
+   * Letters from a circle: a member links a letters circle (created with `after` naming this one)
+   * for another member, with an invite sealed to each other member's identity key and the
+   * honoree's own link sealed to theirs. Writers' invites never go to the honoree, and a second
+   * letters circle for the same person from here is refused for 30 days.
+   */
+  async postLetters(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "letters");
+    if (m.state !== "IN") throw new UserError("you're not in this circle", 403);
+    if (c.state === "CANCELLED") throw new UserError("this circle was cancelled", 409);
+    const p = parse(s.payload);
+    const child = this.circle(String(p.child ?? ""));
+    const cs = this.settingsOf(child);
+    if (child.after_circle_id !== c.id || cs.who !== "one") throw new UserError("the letters circle must be made after this circle", 409);
+    if (child.state !== "OPEN") throw new UserError("the letters circle's sign-ups have closed", 409);
+    const members = this.db.prepare("select * from members where circle_id = ? and state = 'IN'").all(c.id) as unknown as MemberRow[];
+    const honoree = members.find((x) => x.handle === cs.honoree);
+    if (!honoree) throw new UserError("the person these letters are for isn't in this circle", 409);
+    if (honoree.id === m.id) throw new UserError("you can't start letters for yourself", 403);
+    const honoreeInvite = b64(p.honoreeInvite, "honoreeInvite");
+    const invites = Array.isArray(p.invites) ? p.invites : [];
+    const rows: [number, Uint8Array][] = [];
+    for (const i of invites) {
+      const to = members.find((x) => x.id === Number(i?.member));
+      if (!to) throw new UserError("an invite names someone who isn't in this circle", 409);
+      if (to.id === honoree.id) throw new UserError("writers' invites never go to the person the letters are for", 403);
+      if (rows.some(([id]) => id === to.id)) throw new UserError("one invite per member");
+      rows.push([to.id, b64(i.invite, "invite")]);
+    }
+    for (const blob of [honoreeInvite, ...rows.map(([, b]) => b)])
+      if (blob.length !== SEALED_INVITE_BYTES) throw new UserError(`an invite is ${SEALED_INVITE_BYTES} bytes`);
+    const now = this.now();
+    tx(this.db, () => {
+      if (this.db.prepare("select 1 from invites where circle_id = ?").get(child.id)) throw new UserError("these letters were already posted", 409);
+      const recent = this.db.prepare(
+        `select 1 from invites i join circles ch on ch.id = i.circle_id where i.parent_circle_id = ? and i.kind = 'honoree' and i.member_id = ?
+         and ch.created_at > ? and ch.state != 'CANCELLED'`,
+      ).get(c.id, honoree.id, now - LETTERS_AGAIN_MS);
+      if (recent) throw new UserError(`letters for ${honoree.handle} were started here in the last 30 days: join those`, 409);
+      const ins = this.db.prepare("insert into invites (circle_id, parent_circle_id, member_id, kind, blob, posted_at) values (?, ?, ?, ?, ?, ?)");
+      ins.run(child.id, c.id, honoree.id, "honoree", honoreeInvite, now);
+      for (const [id, blob] of rows) ins.run(child.id, c.id, id, "writer", blob, now);
+      noteCircle(this.db, c.id, c.state, "api", { letters: child.cid });
+    });
+    return { ok: true };
+  }
+
+  /** Every invite posted from this circle, ordered by hash, with no names: each member trial-opens them. */
+  invites(cid: string) {
+    const c = this.circle(cid);
+    const rows = this.db.prepare("select blob from invites where parent_circle_id = ?").all(c.id) as { blob: Uint8Array }[];
+    return { invites: sortByHash(rows.map((r) => Buffer.from(r.blob))).map((b) => b.toString("base64")) };
+  }
+
+  /** A member's birthday (day and month), sealed under the circle key. The hub never learns the date. */
+  async setBirthday(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "birthday");
+    if (m.state !== "IN") throw new UserError("you're not in this circle", 403);
+    const p = parse(s.payload);
+    const blob = p.birthday == null ? null : b64(p.birthday, "birthday");
+    if (blob && blob.length !== SEALED_BIRTHDAY_BYTES) throw new UserError(`a sealed birthday is ${SEALED_BIRTHDAY_BYTES} bytes`);
+    this.db.prepare("update members set birthday_blob = ? where id = ?").run(blob, m.id);
+    return { ok: true };
+  }
+
   // ---------- helpers ----------
 
   /**
