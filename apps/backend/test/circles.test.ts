@@ -462,3 +462,35 @@ test("pieces must be padded: tag size and body bucket are checked", async () => 
   await assert.rejects(svc.postPiece(c.cid, await signed(stranger, c.cid, "piece", { tag: "", body: "" })), /signature/);
 });
 
+// ---------- letters ----------
+
+test("letters: the honoree joins with their code, puts down no promise, and writers seal to them", async () => {
+  const host = await person("host"), dami = await person("dami"), ana = await person("ana");
+  const c = await makeCircle(host, {
+    template: "letters", settings: { who: "one", ask: "host", prompt: "A memory with Dami", seal: ["write"], miss: "pot", names: "reveal" },
+    honoree: { handle: "dami" }, sealBy: clock + 2 * DAY, opensAt: clock + 3 * DAY,
+  });
+  assert.ok(c.honoreeCode);
+  await assert.rejects(join(c.cid, await person("dami")), /kept for the person/);
+  await assert.rejects(join(c.cid, dami, { role: "honoree", honoreeCode: "wrong" }), /honoree code/);
+  const r = await join(c.cid, dami, { role: "honoree", honoreeCode: c.honoreeCode });
+  assert.equal(r.invoice, null);
+  assert.equal(svc.member(dami.id!).state, "IN");
+  await join(c.cid, ana);
+  await pay(host, ana);
+  assert.ok(!("honoreeCode" in svc.publicView(c.code).settings));
+  await advance(DAY);
+  assert.equal(circleState(c.cid), "MAKING");
+  const opening = svc.circle(c.cid).opening_public as Hex;
+  const letter = await cc.sealPiece(dami.ik.publicKey, opening, c.cid, { header: {}, content: te.encode("Remember the lake") });
+  await svc.postPiece(c.cid, await signed(ana, c.cid, "piece", { tag: b64(letter.tag), body: b64(letter.body) }));
+  await advance(DAY);
+  assert.equal(promiseOf(ana).state, "RETURNED");
+  assert.equal(promiseOf(host).state, "KEPT");
+  assert.equal(circleState(c.cid), "WAITING");
+});
+
+test("user errors carry a status", async () => {
+  await assert.rejects(Promise.resolve().then(() => svc.circle("0x" + "00".repeat(16))), (e: unknown) => e instanceof UserError && e.status === 404);
+});
+
