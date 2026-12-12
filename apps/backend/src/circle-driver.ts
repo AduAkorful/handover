@@ -88,6 +88,39 @@ export class CircleDriver {
     for (const r of payouts) await this.runPayout(r.id);
   }
 
+  // ---------- payouts (the person waiting, the pot) ----------
+
+  async runPayout(id: number) {
+    const po = this.db.prepare("select * from payouts where id = ?").get(id) as unknown as PayoutRow | undefined;
+    if (!po || (po.state !== "SENDING" && po.state !== "SENT")) return;
+    try {
+      const pay = await this.fiber.getPayment(po.payment_hash);
+      if (pay?.status === "Success") return this.svc.payoutEnded(po.id, true, { fee: pay.feeShannons });
+      if (pay?.status === "Created" || pay?.status === "Inflight") return this.laterPayout(po.id, this.now() + this.cfg.pollMs);
+      const lastError = pay?.failedError ?? po.error;
+      if (po.attempts >= this.cfg.maxPayoutAttempts) return this.svc.payoutEnded(po.id, false, { error: lastError, attempts: po.attempts });
+      // Count the attempt before sending, so a crash mid-call can't cause unbounded retries.
+      this.db.prepare("update payouts set attempts = attempts + 1 where id = ?").run(po.id);
+      try {
+        await this.fiber.sendPayment(po.invoice, this.cfg.payoutTimeoutSec);
+        this.db.prepare("update payouts set state = 'SENT', error = null where id = ?").run(po.id);
+        this.laterPayout(po.id, this.now() + 500);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.log.info("circle payout refused", { payout: po.id, attempt: po.attempts + 1, error: msg });
+        this.db.prepare("update payouts set error = ? where id = ?").run(msg, po.id);
+        this.laterPayout(po.id, this.now() + 2000 * (po.attempts + 1));
+      }
+    } catch (e) {
+      if (!(e instanceof TransitionError)) this.log.error("payout step failed", { payout: id, error: e instanceof Error ? e.message : String(e) });
+      this.laterPayout(id, this.now() + 5000);
+    }
+  }
+
+  private laterPayout(id: number, at: number) {
+    this.db.prepare("update payouts set next_check_at = ? where id = ?").run(at, id);
+  }
+
   // ---------- circles ----------
 
   async runCircle(id: number) {
