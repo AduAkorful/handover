@@ -155,8 +155,9 @@ code and the recorded results, including the failed runs.
 
 - Circles have only been run on local testnet nodes. The app isn't deployed, and hasn't been
   tried on a real phone, or in Safari or Firefox.
-- On the test nodes, payouts above about 36 CKB to one of the nodes have failed with "no path
-  found". The cause isn't known yet, so demos should use promises of 20 CKB or less.
+- After a failed payment, a Fiber node avoids that channel for up to about 13 hours. The hub
+  clears this with a probe when it pays a direct peer (`experiments/e12`). A maker further
+  away can still go unpaid: the hub gives up after three quick tries and the backer is refunded.
 - The app's keys are stored unprotected in the browser.
 - Everyone's app has to be open at some point during the draw, because each phone takes a turn.
 - The code hasn't had a security audit.
