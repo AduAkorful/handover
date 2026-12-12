@@ -322,3 +322,136 @@ export async function unwrapContentKey(buyer: KeyPair, delivererPublic: Hex, pre
   return ck;
 }
 
+// ---------- signatures ----------
+
+export function slotBatchMessage(slots: { slot: number; paymentHash: string }[]): Uint8Array {
+  return concat(enc.encode(DOMAIN.slots), ...slots.flatMap((s) => [u64be(s.slot), fromHex(s.paymentHash, 32)]));
+}
+
+export interface CommitmentFields {
+  requestId: number;
+  paymentHash: string;
+  ciphertext: Uint8Array;
+  buyerPublicKey: string;
+  reviewPublicKey: string;
+  preview?: Uint8Array;
+  /** Pooled requests only: this backer's wrapped content key W_j. */
+  wrappedKey?: Uint8Array;
+}
+
+export async function commitmentMessage(f: CommitmentFields): Promise<Uint8Array> {
+  return commitmentMessageFromHashes({
+    ...f,
+    ciphertextSha256: toHex(await sha256(f.ciphertext)),
+    previewSha256: toHex(await sha256(f.preview ?? new Uint8Array(0))),
+    wrappedKeySha256: f.wrappedKey ? toHex(await sha256(f.wrappedKey)) : undefined,
+  });
+}
+
+/** The same message, built from the hashes a receipt carries instead of the files. */
+export function commitmentMessageFromHashes(f: {
+  requestId: number;
+  paymentHash: string;
+  ciphertextSha256: string;
+  buyerPublicKey: string;
+  reviewPublicKey: string;
+  previewSha256: string;
+  /** Present for a pooled request: the message then uses the pooled layout. */
+  wrappedKeySha256?: string | null;
+}): Uint8Array {
+  if (f.wrappedKeySha256) return concat(
+    enc.encode(DOMAIN.pooledCommitment),
+    u64be(f.requestId),
+    fromHex(f.paymentHash, 32),
+    fromHex(f.ciphertextSha256, 32),
+    fromHex(f.wrappedKeySha256, 32),
+    fromHex(f.buyerPublicKey, 32),
+    fromHex(f.reviewPublicKey, 32),
+    fromHex(f.previewSha256, 32),
+  );
+  return concat(
+    enc.encode(DOMAIN.commitment),
+    u64be(f.requestId),
+    fromHex(f.paymentHash, 32),
+    fromHex(f.ciphertextSha256, 32),
+    fromHex(f.buyerPublicKey, 32),
+    fromHex(f.reviewPublicKey, 32),
+    fromHex(f.previewSha256, 32),
+  );
+}
+
+export const MAX_REVIEW_TEXT_BYTES = 2000;
+
+export interface ReviewFields {
+  requestId: number;
+  paymentHash: string;
+  rating: number;
+  text: string;
+  showPreview: boolean;
+}
+
+export async function reviewMessage(f: ReviewFields): Promise<Uint8Array> {
+  if (!Number.isInteger(f.rating) || f.rating < 1 || f.rating > 5) throw new RangeError("rating must be 1-5");
+  const text = enc.encode(f.text);
+  if (text.length > MAX_REVIEW_TEXT_BYTES) throw new RangeError("review text is too long");
+  return concat(
+    enc.encode(DOMAIN.review),
+    u64be(f.requestId),
+    fromHex(f.paymentHash, 32),
+    Uint8Array.of(f.rating, f.showPreview ? 1 : 0),
+    await sha256(text),
+  );
+}
+
+/** A backer asks for their pledge back before delivery starts. Signed with their review key RK. */
+export function leaveMessage(f: { requestId: number; paymentHash: string }): Uint8Array {
+  return concat(enc.encode(DOMAIN.leave), u64be(f.requestId), fromHex(f.paymentHash, 32));
+}
+
+export interface DelegationFields {
+  requestId: number;
+  paymentHash: string;
+  subSigningPublicKey: string;
+  subX25519PublicKey: string;
+  /** Shannons the subcontractor pays the deliverer, on the same hash. */
+  margin: bigint;
+}
+
+/** Signed by the deliverer: this subcontractor may deliver this request and pays them `margin`. */
+export function delegationMessage(f: DelegationFields): Uint8Array {
+  return concat(
+    enc.encode(DOMAIN.subcontract), u64be(f.requestId), fromHex(f.paymentHash, 32),
+    fromHex(f.subSigningPublicKey, 32), fromHex(f.subX25519PublicKey, 32), u64big(f.margin),
+  );
+}
+
+/** Signed by the subcontractor once the hub's payout to them is locked on their node. */
+export function subHeldMessage(f: { requestId: number; paymentHash: string; amount: bigint }): Uint8Array {
+  return concat(enc.encode(DOMAIN.subHeld), u64be(f.requestId), fromHex(f.paymentHash, 32), u64big(f.amount));
+}
+
+/** Signed by the deliverer over the sealed margin invoice, so nobody else can replace it on the hub. */
+export function subMarginMessage(f: { requestId: number; paymentHash: string; sealedSha256: string }): Uint8Array {
+  return concat(enc.encode(DOMAIN.subMargin), u64be(f.requestId), fromHex(f.paymentHash, 32), fromHex(f.sealedSha256, 32));
+}
+
+/** Ends a subcontract before delivery: signed by the deliverer (take it back) or the subcontractor (decline). */
+export function subEndMessage(f: { requestId: number; paymentHash: string }): Uint8Array {
+  return concat(enc.encode(DOMAIN.subEnd), u64be(f.requestId), fromHex(f.paymentHash, 32));
+}
+
+export async function sign(signer: KeyPair, message: Uint8Array): Promise<Hex> {
+  return toHex(new Uint8Array(await subtle.sign("Ed25519", await importPrivate("Ed25519", signer), message)));
+}
+
+export async function verify(publicKey: Hex, message: Uint8Array, signature: string): Promise<boolean> {
+  try {
+    return await subtle.verify("Ed25519", await importPublic("Ed25519", publicKey), fromHex(signature, 64), message);
+  } catch {
+    return false;
+  }
+}
+
+// ---------- building blocks shared with circles.ts ----------
+
+export { concat, u64be, hkdf as hkdfAesKey, seal as aeadSeal, open as aeadOpen, importPrivate, importPublic };
