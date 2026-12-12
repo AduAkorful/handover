@@ -245,6 +245,223 @@ export class Deliverer {
     }
   }
 
+  // ---------- subcontracting (E) ----------
+
+  private get node(): HoldNode {
+    if (!this.invoicer.hold) throw new Error("subcontracting needs your own Fiber node (hold invoices)");
+    return this.invoicer.hold;
+  }
+
+  private isSub(v: AnyRequestView): v is RequestView {
+    return v.kind === "single" && v.subcontract?.handle === this.handle && v.subcontract.state !== "ENDED";
+  }
+
+  /**
+   * Hand an OPEN request to another deliverer, who keeps the payout less `marginShannons`
+   * and pays you that margin on the same payment hash when they deliver. They get the request
+   * text and the key the buyer's file must be sealed with; never your payment secret.
+   * You must be online when they deliver: your device releases the secret once paid.
+   */
+  async subcontract(requestId: number, p: { subHandle: string; marginShannons: bigint }) {
+    this.node;
+    const v = await this.api.request(requestId);
+    if (v.kind !== "single" || v.deliverer.handle !== this.handle) throw new Error(`request ${requestId} is not a single request for @${this.handle}`);
+    if (v.state !== "OPEN") throw new Error(`request ${requestId} is ${v.state}`);
+    if (p.marginShannons <= 0n || p.marginShannons >= BigInt(v.payoutAmount)) throw new Error(`margin must be between 0 and ${v.payoutAmount}`);
+    const preimage = await this.preimageFor(v);
+    // fnn allows one invoice per hash per node, ever; the margin invoice will need this hash.
+    if (await this.node.invoice(v.paymentHash)) throw new Error("your node already has an invoice for this payment, so it can't be handed on");
+    const text = td.decode(await c.openRequest(this.s.x25519, v.buyerPublicKey, fromBase64(v.requestCiphertext)));
+    const k = await c.deliverableKey(this.s.x25519, v.buyerPublicKey, preimage);
+    const sub = await this.api.profile(p.subHandle);
+    const handoff = await c.sealHandoff(this.s.x25519, sub.x25519PublicKey, requestId, v.paymentHash,
+      new TextEncoder().encode(JSON.stringify({ text, contentKey: c.toHex(k) })));
+    const delegation = await c.sign(this.s.ed25519, c.delegationMessage({
+      requestId, paymentHash: v.paymentHash, subSigningPublicKey: sub.signingPublicKey, subX25519PublicKey: sub.x25519PublicKey, margin: p.marginShannons,
+    }));
+    return this.api.subcontract(requestId, { subHandle: p.subHandle, margin: p.marginShannons.toString(), handoff: toBase64(handoff), delegation });
+  }
+
+  /** Take a handed-on request back (as its deliverer) or decline it (as the subcontractor). Only before delivery. */
+  async endSubcontract(requestId: number) {
+    const v: RequestView = await this.api.request(requestId);
+    return this.api.endSubcontract(requestId, { signature: await c.sign(this.s.ed25519, c.subEndMessage({ requestId, paymentHash: v.paymentHash })) });
+  }
+
+  /** Subcontractor: open the handoff and check the deliverer really signed it over to this device's keys. */
+  private async openHandoff(v: RequestView) {
+    const sc = v.subcontract!;
+    if (sc.signingPublicKey !== this.s.ed25519.publicKey || sc.x25519PublicKey !== this.s.x25519.publicKey)
+      throw new Error("the handoff names different keys than this device's");
+    const ok = await c.verify(v.deliverer.signingPublicKey, c.delegationMessage({
+      requestId: v.id, paymentHash: v.paymentHash, subSigningPublicKey: sc.signingPublicKey, subX25519PublicKey: sc.x25519PublicKey, margin: BigInt(sc.margin),
+    }), sc.delegation);
+    if (!ok) throw new Error("the deliverer's signature on this handoff doesn't check out");
+    const j = JSON.parse(td.decode(await c.openHandoff(this.s.x25519, v.deliverer.x25519PublicKey, v.id, v.paymentHash, fromBase64(sc.handoff))));
+    if (typeof j.text !== "string" || !/^0x[0-9a-f]{64}$/.test(j.contentKey)) throw new Error("the handoff is malformed");
+    return { text: j.text as string, contentKey: c.fromHex(j.contentKey, 32) };
+  }
+
+  /**
+   * Subcontractor: seal with the handed-over key (the buyer opens it as if the deliverer had),
+   * sign it with your own key, and give the hub a hold invoice from your node. Your node holds
+   * the payout until you pay the deliverer's margin, which reveals the secret that releases it.
+   */
+  private async deliverAsSub(v: RequestView, p: { data: Uint8Array; preview?: { mime: string; data: Uint8Array } }) {
+    if (v.state !== "OPEN" || v.subcontract!.state !== "ACTIVE") throw new Error(`request ${v.id} is ${v.state}`);
+    const { contentKey } = await this.openHandoff(v);
+    const ciphertext = await c.sealWithDeliverableKey(contentKey, v.paymentHash, p.data);
+    const commitment = await c.sign(this.s.ed25519, await c.commitmentMessage({
+      requestId: v.id, paymentHash: v.paymentHash, ciphertext,
+      buyerPublicKey: v.buyerPublicKey, reviewPublicKey: v.reviewPublicKey, preview: p.preview?.data,
+    }));
+    const existing = await this.node.invoice(v.paymentHash);
+    const payoutInvoice = existing?.status === "Open" && existing.invoice.amount === BigInt(v.payoutAmount)
+      ? existing.address
+      : await this.node.holdInvoice({
+        amount: BigInt(v.payoutAmount), paymentHash: v.paymentHash, currency: this.opts.currency,
+        description: `Handover request ${v.id} (subcontract)`, expirySec: 3600, finalExpiryDeltaMs: SUBCONTRACT.payoutHoldMs,
+      });
+    return this.api.deliver(v.id, {
+      payoutInvoice, ciphertext: toBase64(ciphertext), commitment,
+      preview: p.preview ? { mime: p.preview.mime, data: toBase64(p.preview.data) } : undefined,
+    });
+  }
+
+  /**
+   * Moves subcontracted payouts along. Call it every few seconds while the app is open (both
+   * sides must be online when the subcontractor delivers). Each step is safe to repeat.
+   *
+   *   subcontractor: payout held → say so → pay the margin → learn the secret → settle
+   *   deliverer:     held statement and delivery check out → margin invoice → exact amount arrives → settle
+   */
+  async tick(): Promise<SubcontractStep[]> {
+    if (!this.invoicer.hold) return [];
+    const steps: SubcontractStep[] = [];
+    for (const v of await this.api.inbox(this.id)) {
+      if (v.kind !== "single" || v.state !== "DELIVERING" || v.subcontract?.state !== "DELIVERED") continue;
+      try {
+        const did = this.isSub(v) ? await this.tickAsSub(v) : v.deliverer.handle === this.handle ? await this.tickAsDeliverer(v) : null;
+        if (did) steps.push({ requestId: v.id, role: this.isSub(v) ? "subcontractor" : "deliverer", did });
+      } catch (e) {
+        steps.push({ requestId: v.id, role: this.isSub(v) ? "subcontractor" : "deliverer", did: `error: ${e instanceof Error ? e.message : e}` });
+      }
+    }
+    return steps;
+  }
+
+  private async tickAsSub(v: RequestView): Promise<string | null> {
+    const sc = v.subcontract!, H = v.paymentHash;
+    const inv = await this.node.invoice(H);
+    if (!inv || inv.status === "Paid" || inv.status === "Cancelled" || inv.status === "Expired") return null;
+    if (inv.status !== "Received") return null; // the hub hasn't paid yet
+    const pay = await this.node.payment(H);
+    if (pay?.status === "Success" && pay.preimage) {
+      if ((await c.paymentHash(pay.preimage)) !== H) throw new Error("the margin payment returned a wrong secret");
+      await this.node.settle(H, pay.preimage);
+      return "settled the payout";
+    }
+    if (!sc.heldSignature) {
+      await this.api.subHeld(v.id, {
+        signature: await c.sign(this.s.ed25519, c.subHeldMessage({ requestId: v.id, paymentHash: H, amount: BigInt(v.payoutAmount) })),
+      });
+      return "told the deliverer the payout is held";
+    }
+    if (pay && pay.status !== "Failed") return null; // margin payment in flight
+    if (!sc.marginInvoice || !sc.marginSignature) return null;
+    const sealed = fromBase64(sc.marginInvoice);
+    const signed = await c.verify(v.deliverer.signingPublicKey, c.subMarginMessage({
+      requestId: v.id, paymentHash: H, sealedSha256: c.toHex(await c.sha256(sealed)),
+    }), sc.marginSignature);
+    if (!signed) throw new Error("the margin invoice isn't signed by the deliverer");
+    const invoice = await c.openMarginInvoice(this.s.x25519, v.deliverer.x25519PublicKey, v.id, H, sealed);
+    const m = await this.node.inspect(invoice);
+    if (m.paymentHash !== H) throw new Error("the margin invoice is for a different payment");
+    if (m.amount == null || m.amount <= 0n || m.amount > BigInt(sc.margin)) throw new Error(`the margin invoice asks for more than the agreed ${sc.margin}`);
+    if (m.currency !== this.opts.currency || m.udtTypeScript != null) throw new Error("the margin invoice is in the wrong currency");
+    if ((m.finalExpiryDeltaMs ?? 0) > SUBCONTRACT.maxMarginHoldMs) throw new Error("the margin invoice asks for too long a hold");
+    // The margin TLC must resolve before this node's own payout hold fails by itself, with time
+    // to settle; otherwise the deliverer could take the secret late and leave the payout unpaid.
+    const held = await this.node.incoming(H);
+    if (!held.length) return null;
+    const limit = Math.min(...held.map((t) => t.expiryMs)) - Date.now() - HOLD_AUTO_FAIL_MS - SUBCONTRACT.settleMarginMs;
+    if (limit < (m.finalExpiryDeltaMs ?? 0) + HOP_EXPIRY_DELTA_MS) return "not paying the margin: too little of the payout hold is left";
+    await this.node.pay(invoice, { tlcExpiryLimitMs: limit });
+    return pay?.status === "Failed" ? `retried the margin (${pay.failedError})` : "paid the margin";
+  }
+
+  private async tickAsDeliverer(v: RequestView): Promise<string | null> {
+    const sc = v.subcontract!, H = v.paymentHash;
+    if (!sc.heldSignature) return null;
+    const preimage = await this.preimageFor(v);
+    // Only a real, held delivery gets a margin invoice: the subcontractor's statement that the
+    // hub's payout is locked on their node, and their signature on what the hub stored.
+    const held = await c.verify(sc.signingPublicKey, c.subHeldMessage({ requestId: v.id, paymentHash: H, amount: BigInt(v.payoutAmount) }), sc.heldSignature);
+    if (!held) throw new Error("the subcontractor's held statement doesn't check out");
+    if (!v.commitment || !v.ciphertextSha256) throw new Error("no delivery stored");
+    const committed = await c.verify(sc.signingPublicKey, c.commitmentMessageFromHashes({
+      requestId: v.id, paymentHash: H, ciphertextSha256: v.ciphertextSha256, buyerPublicKey: v.buyerPublicKey, reviewPublicKey: v.reviewPublicKey,
+      previewSha256: c.toHex(await c.sha256(v.preview ? fromBase64(v.preview.data) : new Uint8Array(0))),
+    }), v.commitment);
+    if (!committed) throw new Error("the stored delivery isn't the one the subcontractor signed");
+
+    const inv = await this.node.invoice(H);
+    if (!inv) {
+      const margin = BigInt(sc.margin);
+      let blind = (margin * BigInt(SUBCONTRACT.marginBlindBps)) / 10_000n;
+      if (blind > SUBCONTRACT.marginBlindMax) blind = SUBCONTRACT.marginBlindMax;
+      const amount = margin - randomBelow(blind + 1n);
+      const address = await this.node.holdInvoice({
+        amount, paymentHash: H, currency: this.opts.currency, description: `Handover request ${v.id} (margin)`,
+        // Payable for as long as the subcontractor's node can hold the payout; one invoice per hash, so it must not lapse early.
+        expirySec: 8 * 3600, finalExpiryDeltaMs: SUBCONTRACT.marginHoldMs,
+      });
+      await this.postMargin(v, address);
+      return "sent the margin invoice";
+    }
+    if (inv.invoice.amount == null || inv.invoice.amount > BigInt(sc.margin) || inv.invoice.finalExpiryDeltaMs !== SUBCONTRACT.marginHoldMs)
+      throw new Error("your node has another invoice on this payment, so the margin can't be invoiced");
+    if (inv.status === "Open") {
+      // Re-send if the hub lost it or it can't be ours (it is sealed, so compare by opening).
+      if (!sc.marginInvoice || (await c.openMarginInvoice(this.s.x25519, sc.x25519PublicKey, v.id, H, fromBase64(sc.marginInvoice)).catch(() => null)) !== inv.address) {
+        await this.postMargin(v, inv.address);
+        return "re-sent the margin invoice";
+      }
+      return null;
+    }
+    if (inv.status !== "Received") return null;
+    // Release the secret only for exactly one payment of exactly the amount only the
+    // subcontractor knows. Anything else may be the hub paying it to learn the secret.
+    const arriving = await this.node.incoming(H);
+    if (arriving.length !== 1 || arriving[0].amount !== inv.invoice.amount)
+      throw new Error(`margin arrived as ${arriving.map((t) => t.amount).join(", ") || "nothing"}, expected exactly ${inv.invoice.amount}; not releasing`);
+    await this.node.settle(H, preimage);
+    return "settled the margin";
+  }
+
+  private async postMargin(v: RequestView, invoice: string) {
+    const sealed = await c.sealMarginInvoice(this.s.x25519, v.subcontract!.x25519PublicKey, v.id, v.paymentHash, invoice);
+    const signature = await c.sign(this.s.ed25519, c.subMarginMessage({
+      requestId: v.id, paymentHash: v.paymentHash, sealedSha256: c.toHex(await c.sha256(sealed)),
+    }));
+    await this.api.subMargin(v.id, { sealedInvoice: toBase64(sealed), signature });
+  }
+
+  private async preimageFor(v: { slot: number; paymentHash: string }) {
+    const preimage = await c.slotSecret(c.fromHex(this.s.seed, 32), v.slot);
+    if ((await c.paymentHash(preimage)) !== v.paymentHash) throw new Error("the hub's slot doesn't match this device's seed");
+    return preimage;
+  }
+
+  private async payoutInvoice(requestId: number, preimage: c.Hex, paymentHash: string, amount: string) {
+    const cached = this.payoutInvoices.get(paymentHash);
+    if (cached) return cached;
+    const inv = await this.invoicer.invoice({
+      amount: BigInt(amount), preimage, currency: this.opts.currency, description: `Handover request ${requestId}`,
+    });
+    this.payoutInvoices.set(paymentHash, inv);
+    return inv;
+  }
 }
 
 /** Uniform in [0, n). */
