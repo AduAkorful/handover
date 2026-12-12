@@ -443,3 +443,128 @@ test("commission: only in loop circles", async () => {
   await assert.rejects(ana.commission({ handle: "lina", offerId, text: "x" }), /loop/);
 });
 
+// ---------- after the opening (§4.10) ----------
+
+/** Runs circles to their opening, every member sealing for their person. */
+async function runToOpening(ms: Member[]) {
+  await advance(DAY);
+  await settle(ms);
+  await settle(ms);
+  for (const m of ms) await m.seal({ content: te.encode(`from ${m.handle}`), name: "piece.txt", type: "text/plain", hint: { kind: "text", text: "open me" } });
+  await advance(3 * DAY);
+  await settle(ms);
+  await advance(2 * DAY);
+  await settle(ms);
+}
+
+async function loopCircle(host: string, others: string[], settings: Record<string, unknown> = LOOP) {
+  const { member, code, circleKey } = await Member.create(createApi(base), new MemoryStore(), wallet(), {
+    name: `${host}'s swap`, template: "exchange", settings: settings as any, promiseShannons: PROMISE,
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: host, card: `${host}'s card`,
+  }, opts());
+  const ms = [member];
+  for (const h of others) ms.push(await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle: h, card: `${h}'s card` }, opts()));
+  await hub();
+  return ms;
+}
+
+test("a circle opens, runs again, and a member joins round two with half the promise; shelf, notes, birthdays and letters on the way", async () => {
+  const a = await loopCircle("host", ["ama", "kofi", "esi"]);
+  const b = await loopCircle("yaw", ["ama", "kofi", "esi"]);
+  await runToOpening([...a, ...b]);
+  const [host, ama, kofi, esi] = a;
+  assert.equal((await host.view()).state, "OPENED");
+  assert.equal((await b[0].view()).state, "OPENED");
+
+  // The shelf: ama puts up what she received, with its maker's signature inside; members see who made it.
+  const [got] = await ama.open();
+  assert.ok(got.from);
+  const { id } = await ama.shelve(got);
+  await assert.rejects(ama.shelve(got), /everything you received/);
+  const seen = await esi.shelf();
+  assert.equal(seen.length, 1);
+  assert.equal(td.decode(seen[0].content), td.decode(got.content));
+  assert.equal(seen[0].from?.handle, got.from!.handle);
+  assert.equal(seen[0].mine, false);
+  assert.equal((await ama.shelf())[0].mine, true);
+
+  // A thank-you note opens only for the one who made the piece.
+  await ama.thank(got, "It's on my wall.");
+  const maker = a.find((m) => m.handle === got.from!.handle)!;
+  assert.deepEqual(await maker.thanks(), ["It's on my wall."]);
+  for (const m of a.filter((x) => x !== maker)) assert.deepEqual(await m.thanks(), []);
+  await ama.removeFromShelf(id);
+  assert.equal((await esi.shelf()).length, 0);
+
+  // Birthdays are sealed under the circle key; ama is reminded of kofi's, 10 days out.
+  const soon = new Date(clock + 10 * DAY);
+  await kofi.setBirthday({ day: soon.getUTCDate(), month: soon.getUTCMonth() + 1 });
+  const [due] = await ama.birthdayReminders();
+  assert.equal(due.handle, "kofi");
+  assert.equal(due.inDays, 10);
+  assert.equal(due.started, false);
+
+  // Letters for kofi from this circle: the others get invites, kofi gets only his own link.
+  const letters = await ama.startLetters({
+    for: "kofi", name: "Letters for Kofi", prompt: "A day with Kofi", joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "ama",
+  });
+  const [toEsi] = await esi.invites();
+  assert.equal(toEsi.kind, "writer");
+  assert.equal(toEsi.code, letters.code);
+  assert.equal((await host.invites())[0].kind, "writer");
+  const toKofi = await kofi.invites();
+  assert.deepEqual(toKofi.map((i) => i.kind), ["honoree"]);
+  assert.ok(!JSON.stringify(toKofi).includes(letters.circleKey));
+  assert.deepEqual(await ama.invites(), []);
+  assert.equal((await esi.birthdayReminders())[0].started, true);
+  await assert.rejects(esi.startLetters({
+    for: "kofi", name: "More letters", prompt: "x", joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "esi",
+  }), /in the last 30 days/);
+  if (toEsi.kind !== "writer") throw new Error("unreachable");
+  const writer = await Member.join(createApi(base), new MemoryStore(), wallet(), { code: toEsi.code, circleKey: toEsi.circleKey, handle: "esi" }, opts());
+  assert.equal((await writer.view()).settings.honoree, "kofi");
+
+  // Run it again, now with a record rule. Nobody is carried over: each joins from the notice.
+  const next = await host.runAgain({ handle: "host", joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, record: { min: 2, share: "half" } });
+  assert.equal((await host.view()).runsAgain, true);
+  const round2 = await next.member.view();
+  assert.equal(round2.after, host.cid);
+  assert.deepEqual(round2.members.map((m) => m.handle), ["host"]);
+  const found = await ama.nextRound();
+  assert.deepEqual(found, { code: next.code, circleKey: next.circleKey });
+
+  // ama has two opened circles behind her (neither hosted by her): she puts down half.
+  const ama2 = await Member.join(createApi(base), new MemoryStore(), wallet(), { ...found!, handle: "ama", record: [ama, b[1]] }, opts());
+  assert.deepEqual(ama2.joined, { recordCount: 2, share: 0.5 });
+  const kofi2 = await Member.join(createApi(base), new MemoryStore(), wallet(), { ...found!, handle: "kofi", record: [kofi] }, opts());
+  assert.deepEqual(kofi2.joined, { recordCount: 1, share: 1 });
+  await hub();
+  assert.equal((await ama2.view()).promise?.amount, (PROMISE / 2n).toString());
+  assert.equal((await kofi2.view()).promise?.amount, PROMISE.toString());
+  const v2 = await next.member.view();
+  assert.equal(v2.withRecord, 1);
+  // The host sees a count, not the circles behind it (round one shows only as the round this follows).
+  assert.ok(!JSON.stringify(v2).includes(b[1].cid));
+});
+
+test("names never: shelf items are all one size, and a thank-you reaches its maker through the reply key alone", async () => {
+  const ms = await loopCircle("host", ["ama", "kofi", "esi"], { ...LOOP, names: "never" });
+  await runToOpening(ms);
+  const [ama] = [ms[1]];
+  const [got] = await ama.open();
+  assert.equal(got.from, undefined);
+  assert.ok(got.reply);
+  await ama.shelve(got);
+  const { items, bucket } = await ama.api.circles.shelf(ama.cid);
+  assert.equal((await ama.api.circles.body(ama.cid, items[0].body)).length, bucket);
+  const [item] = await ms[2].shelf();
+  assert.equal(item.from, undefined);
+  assert.equal(td.decode(item.content), td.decode(got.content));
+
+  await ama.thank(got, "Thank you, whoever you are.");
+  const opened = await Promise.all(ms.map((m) => m.thanks()));
+  assert.equal(opened.filter((t) => t.length === 1).length, 1);
+  const maker = ms[opened.findIndex((t) => t.length === 1)];
+  assert.notEqual(maker, ama);
+  assert.equal(opened[ms.indexOf(maker)][0], "Thank you, whoever you are.");
+});
