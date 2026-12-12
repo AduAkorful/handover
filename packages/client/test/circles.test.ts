@@ -390,3 +390,56 @@ test("chip in: only the host, only letters, one per circle, a goal the maker can
   await assert.rejects(loopHost.startChipIn({ maker: "lina", offerId, note: "x" }), /letters/);
 });
 
+// ---------- commission your piece (§4.9.4) ----------
+
+test("commission: a member asks a maker, pays on delivery, seals what arrives, and their person opens it as theirs", async () => {
+  const loop = { ...LOOP, miss: "none" } as const;
+  const { member: host, code, circleKey } = await Member.create(createApi(base), new MemoryStore(), wallet(), {
+    name: "Comic swap", template: "exchange", settings: loop, promiseShannons: 0n,
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 5 * DAY, handle: "host", card: "a comic about cats",
+  }, opts());
+  const ms = [host];
+  for (const [handle, card] of [["ama", "a comic about birds"], ["kofi", "a comic about rain"]])
+    ms.push(await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle, card }, opts()));
+  const maker = await Deliverer.create(createApi(base), new MemoryStore(), fiberNodeInvoicer(fiber), { handle: "tobi", displayName: "Tobi" }, { currency: "Fibt" });
+  const quick = await maker.createOffer({ title: "A one-page comic", priceShannons: 4n * CKB, deliveryWindowSec: DAY / 1000 });
+  const slow = await maker.createOffer({ title: "A long comic", priceShannons: 4n * CKB, deliveryWindowSec: 3 * DAY / 1000 });
+  await hub();
+  await advance(DAY);
+  await settle(ms);
+
+  const kofi = ms[2];
+  const person = await kofi.myPerson();
+  // Due after sealing closes less 12 hours: refused, with the deadline in the message.
+  await assert.rejects(kofi.commission({ handle: "tobi", offerId: slow.id, text: person.card! }), /12 hours before sealing closes/);
+  const r = await kofi.commission({ handle: "tobi", offerId: quick.id, text: `Please draw: ${person.card}` });
+  await hub();
+  const [item] = await maker.inbox();
+  assert.equal(item.text, `Please draw: ${person.card}`);
+  await maker.deliver(r.requestId, { data: te.encode("a one-page comic, made to order") });
+  await hub();
+  const req = await createApi(base).request(r.requestId);
+  assert.equal(req.state, "DELIVERED");
+  assert.equal(req.payoutAmount, (36n * CKB / 10n).toString());
+
+  await kofi.sealCommission(r.requestId, { name: "comic.txt", type: "text/plain" });
+  for (const m of ms) if (m !== kofi) await m.seal({ content: te.encode(`for ${m.handle}'s person`) });
+  await advance(3 * DAY);
+  await advance(DAY);
+  let found = false;
+  for (const m of ms) {
+    const [piece] = await m.open();
+    if (td.decode(piece.content) === "a one-page comic, made to order") {
+      found = true;
+      assert.equal(piece.from?.handle, "kofi");
+      assert.equal(piece.name, "comic.txt");
+    }
+  }
+  assert.ok(found, "kofi's person opened the commissioned piece");
+});
+
+test("commission: only in loop circles", async () => {
+  const { ana, offerId } = await lettersWithMaker();
+  await assert.rejects(ana.commission({ handle: "lina", offerId, text: "x" }), /loop/);
+});
+
