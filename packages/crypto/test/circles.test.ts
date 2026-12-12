@@ -97,3 +97,74 @@ test("randomBelow rejects the biased tail", () => {
   assert.equal(calls, 2);
 });
 
+test("cards: only the giver's draw key opens one; padding hides length", async () => {
+  const ms = await members(4);
+  const cards = await Promise.all(ms.map((m, i) => c.sealCard(ms[(i + 3) % 4].draw.publicKey, te.encode(`card ${i}`), circleId)));
+  assert.ok(cards.every((x) => x.length === cards[0].length));
+  for (let g = 0; g < 4; g++) {
+    const mine = await c.findMyCard(ms[g].draw, cards, circleId);
+    assert.equal(td.decode(mine.card), `card ${(g + 1) % 4}`);
+  }
+  const hub = await generateX25519();
+  await assert.rejects(c.findMyCard(hub, cards, circleId), /no card/);
+  await assert.rejects(c.sealCard(ms[0].draw.publicKey, new Uint8Array(c.CARD_BYTES), circleId), /too large/);
+});
+
+test("pieces: the tag opens at once, the body only with the opening key; the hub can't read either", async () => {
+  const [giver, recipient] = await members(2);
+  const opening = await generateX25519();
+  const sealed = await c.sealPiece(recipient.draw.publicKey, opening.publicKey, circleId, {
+    header: { name: "map.txt", type: "text/plain" },
+    content: te.encode("Where the Map Ends"),
+    hint: { kind: "text", text: "a 3,000-word fic" },
+  });
+  assert.equal(sealed.tag.length, c.TAG_BYTES);
+  assert.equal(sealed.body.length, 16 * 1024);
+
+  const other = await c.sealPiece(giver.draw.publicKey, opening.publicKey, circleId, { header: {}, content: te.encode("x") });
+  const tags = await c.findMyTags(recipient.draw, [other.tag, sealed.tag], circleId);
+  assert.equal(tags.length, 1);
+  assert.equal(tags[0].index, 1);
+  assert.deepEqual(tags[0].hint, { kind: "text", text: "a 3,000-word fic" });
+  assert.equal(tags[0].bodySha256, toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", sealed.body))));
+
+  const got = await c.openPiece(recipient.draw, opening, circleId, sealed.tag, sealed.body);
+  assert.equal(td.decode(got.content), "Where the Map Ends");
+  assert.equal(got.header.name, "map.txt");
+
+  // Before the opening the recipient has no r; a wrong key fails.
+  await assert.rejects(c.openPiece(recipient.draw, await generateX25519(), circleId, sealed.tag, sealed.body), /decryption failed/);
+  // The hub has r but not the draw key.
+  const hub = await generateX25519();
+  await assert.rejects(c.openPiece(hub, opening, circleId, sealed.tag, sealed.body), /decryption failed/);
+  assert.equal((await c.findMyTags(hub, [sealed.tag], circleId)).length, 0);
+});
+
+test("hint tags are the same size with or without a hint, text or picture", async () => {
+  const r = await generateX25519(), o = await generateX25519();
+  const sizes = await Promise.all([
+    c.sealPiece(r.publicKey, o.publicKey, circleId, { header: {}, content: te.encode("a") }),
+    c.sealPiece(r.publicKey, o.publicKey, circleId, { header: {}, content: te.encode("a"), hint: { kind: "text", text: "x".repeat(280) } }),
+    c.sealPiece(r.publicKey, o.publicKey, circleId, { header: {}, content: te.encode("a"), hint: { kind: "png", data: new Uint8Array(c.MAX_HINT_IMAGE_BYTES) } }),
+  ]);
+  assert.ok(sizes.every((p) => p.tag.length === c.TAG_BYTES));
+  const t = await c.findMyTags(r, [sizes[2].tag], circleId);
+  assert.equal(t[0].hint?.kind, "png");
+  await assert.rejects(c.sealPiece(r.publicKey, o.publicKey, circleId, { header: {}, content: te.encode("a"), hint: { kind: "text", text: "x".repeat(281) } }), /280/);
+  await assert.rejects(c.sealPiece(r.publicKey, o.publicKey, circleId, { header: {}, content: te.encode("a"), hint: { kind: "jpeg", data: new Uint8Array(c.MAX_HINT_IMAGE_BYTES + 1) } }), /too large/);
+});
+
+test("piece bodies pad to buckets", () => {
+  assert.equal(c.bucketFor(10) + 28, 16 * 1024);
+  assert.equal(c.bucketFor(16 * 1024) + 28, 256 * 1024);
+  assert.equal(c.bucketFor(5 * 1024 * 1024) + 28, 11 * 1024 * 1024);
+  assert.throws(() => c.bucketFor(11 * 1024 * 1024), /too large/);
+});
+
+test("the released opening key is checked against ρ", async () => {
+  const o = await generateX25519(), x = await generateX25519();
+  assert.ok(await c.openingKeyMatches(o.privateKey, o.publicKey));
+  assert.ok(!(await c.openingKeyMatches(x.privateKey, o.publicKey)));
+  assert.ok(!(await c.openingKeyMatches("0x1234", o.publicKey)));
+});
+
