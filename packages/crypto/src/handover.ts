@@ -131,3 +131,50 @@ export async function slotBatch(seed: Uint8Array, first: number, count: number) 
   return out;
 }
 
+// ---------- keys ----------
+
+export interface KeyPair {
+  publicKey: Hex;
+  privateKey: Hex;
+}
+
+async function generate(alg: "X25519" | "Ed25519"): Promise<KeyPair> {
+  const usages: KeyUsage[] = alg === "X25519" ? ["deriveBits"] : ["sign", "verify"];
+  const kp = (await subtle.generateKey({ name: alg }, true, usages)) as CryptoKeyPair;
+  const jwk = await subtle.exportKey("jwk", kp.privateKey);
+  return { publicKey: toHex(unb64url(jwk.x!)), privateKey: toHex(unb64url(jwk.d!)) };
+}
+
+export const generateX25519 = () => generate("X25519");
+export const generateEd25519 = () => generate("Ed25519");
+
+function importPrivate(alg: "X25519" | "Ed25519", kp: KeyPair) {
+  const jwk: JsonWebKey = { kty: "OKP", crv: alg, x: b64url(fromHex(kp.publicKey, 32)), d: b64url(fromHex(kp.privateKey, 32)) };
+  return subtle.importKey("jwk", jwk, { name: alg }, false, alg === "X25519" ? ["deriveBits"] : ["sign"]);
+}
+
+function importPublic(alg: "X25519" | "Ed25519", pub: Hex) {
+  return subtle.importKey("raw", fromHex(pub, 32), { name: alg }, false, alg === "X25519" ? [] : ["verify"]);
+}
+
+/** Z = X25519(own private, their public). */
+export async function sharedSecret(own: KeyPair, theirPublic: Hex): Promise<Uint8Array> {
+  const priv = await importPrivate("X25519", own);
+  const pub = await importPublic("X25519", theirPublic);
+  const z = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: pub }, priv, 256));
+  // RFC 7748 §6.1: reject the all-zero output from a low-order public key.
+  if (z.every((x) => x === 0)) throw new Error("invalid public key");
+  return z;
+}
+
+async function hkdf(ikm: Uint8Array, info: Uint8Array): Promise<CryptoKey> {
+  const base = await subtle.importKey("raw", ikm, "HKDF", false, ["deriveKey"]);
+  return subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info },
+    base,
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+}
+
