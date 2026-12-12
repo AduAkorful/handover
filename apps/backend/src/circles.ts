@@ -1106,6 +1106,20 @@ export class CircleService {
     return r ? { requestId: r.id, maker: r.handle, state: r.state } : null;
   }
 
+  // ---------- proof you showed up (§4.9.6) ----------
+
+  /** After sealing closes: the hub's signed statement that this member sealed on time. */
+  async showedUp(cid: string, s: Signed): Promise<ShowedUp> {
+    if (!this.hubKey) throw new UserError("this hub doesn't sign statements", 501);
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "showed-up");
+    if (!["BACKUP", "WAITING", "OPENED"].includes(c.state)) throw new UserError("statements are ready once sealing closes", 409);
+    const piece = this.db.prepare("select sealed_at from pieces where circle_id = ? and member_id = ?").get(c.id, m.id) as { sealed_at: number } | undefined;
+    if (!piece || piece.sealed_at >= c.seal_by) throw new UserError("no piece of yours was sealed in time", 404);
+    const f = { circleId: c.cid, ik: m.ik, handle: m.handle, sealedAt: piece.sealed_at, record: c.record ?? ZERO_RECORD };
+    return { version: 1, ...f, hubPublicKey: this.hubKey.publicKey, signature: await sign(this.hubKey, showedUpMessage(f)) };
+  }
+
   // ---------- helpers ----------
 
   /**
