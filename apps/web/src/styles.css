@@ -238,6 +238,26 @@ textarea.in { min-height: 130px; resize: vertical; line-height: 1.5; }
 .shelfart { height: 180px; border-radius: 18px; overflow: hidden; background: radial-gradient(ellipse 62% 58% at 50% 50%, var(--glow), transparent) var(--band); }
 .mini { overflow: hidden; }
 
+/* the envelope and its seal */
+.env { position: relative; height: 190px; border-radius: 18px; background: var(--card2); border: 1px solid var(--inb); overflow: hidden; display: grid; place-items: center; }
+.env .flap { position: absolute; inset: 0 0 45% 0; background: color-mix(in srgb, var(--seal) 14%, var(--card2)); clip-path: polygon(0 0, 100% 0, 50% 100%); transform-origin: top; transition: transform .7s cubic-bezier(.4, 0, .2, 1); }
+.env .wax { position: relative; width: 94px; height: 94px; display: grid; place-items: center; font: 400 15px/1.15 var(--display); color: #fff; text-align: center; }
+.env .wax i { position: absolute; inset: 0; border-radius: 50%; background: var(--seal); box-shadow: inset 0 0 0 6px rgba(255, 255, 255, .16), 0 4px 0 rgba(0, 0, 0, .18); transition: transform .7s var(--ease), opacity .7s; }
+.env .wax i:first-child { clip-path: polygon(0 0, 56% 0, 44% 38%, 58% 62%, 46% 100%, 0 100%); }
+.env .wax i:nth-child(2) { clip-path: polygon(56% 0, 100% 0, 100% 100%, 46% 100%, 58% 62%, 44% 38%); }
+.env .wax span { position: relative; max-width: 66px; transition: opacity .3s; }
+.env .hint { position: absolute; left: 14px; right: 14px; bottom: 12px; text-align: center; font-size: 14px; color: var(--muted); font-style: italic; }
+.env .hint img { max-height: 64px; border-radius: 8px; }
+.env.open .flap { transform: scaleY(-1) translateY(100%); }
+.env.open .wax span { opacity: 0; }
+.env.open .wax i:first-child { transform: translate(-26px, 18px) rotate(-28deg); opacity: 0; }
+.env.open .wax i:nth-child(2) { transform: translate(26px, 22px) rotate(24deg); opacity: 0; }
+.gift { display: grid; gap: 12px; animation: rise .6s .2s both; }
+.gift blockquote { margin: 0; padding: 14px 16px; border-left: 4px solid var(--seal); background: var(--card2); border-radius: 0 12px 12px 0; font-size: 16px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gift img { max-width: 100%; border-radius: 12px; display: block; }
+.from { display: flex; align-items: center; gap: 10px; font-weight: 650; }
+.piece { display: grid; gap: 12px; padding: 18px; border-radius: 18px; background: var(--card); border: 1px solid var(--line); }
+
 /* start */
 .tgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px; }
 .tc { display: grid; grid-template-rows: auto auto 1fr; gap: 8px; padding: 16px; text-align: left; color: var(--ink); text-decoration: none; }
