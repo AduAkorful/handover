@@ -265,3 +265,123 @@ test("too few people: the circle is cancelled at sign-up close and every promise
   await assert.rejects(join(c.cid, await person("later")), /closed/);
 });
 
+// ---------- the draw ----------
+
+test("the draw: everyone finds one seat, the record is written, the hub never learns the pairs", async () => {
+  const { c, ps } = await fullCircle(5);
+  await advance(DAY);
+  assert.equal(circleState(c.cid), "DRAWING");
+  const d = svc.draw(c.cid);
+  assert.equal(d.shufflers.length, 5);
+  assert.equal(d.shufflers[0], ps[0].id, "the host shuffles first");
+  const expected = await cc.pickShufflers(c.cid, ps[0].ik.publicKey, ps.map((p) => p.ik.publicKey));
+  assert.deepEqual(d.shufflers.map((id) => ps.find((p) => p.id === id)!.ik.publicKey), expected);
+  const { final, last } = await runDraw(c.cid, ps);
+  assert.equal(last.locked, true);
+  assert.equal(circleState(c.cid), "MAKING");
+  const v = svc.lockView(c.cid);
+  assert.equal(hat.records.length, 1);
+  assert.equal(hat.records[0], v.record);
+  assert.equal(v.recordTxHash, `0x${"ab".repeat(31)}01`);
+  // Anyone can recompute the record from what the hub published.
+  assert.equal(await cc.hatRecord({ circleId: c.cid, finalHash: await cc.listHash(final), openingPublic: v.openingPublic!, opensAt: v.opensAt, n: 5 }), v.record);
+  const seats = ps.map((p) => cc.findSeat(final, p.draw.publicKey, 5));
+  assert.equal(new Set(seats).size, 5);
+  // Nothing the hub stores names a draw key next to a member.
+  const db = JSON.stringify(svc.db.prepare("select * from members").all());
+  for (const p of ps) assert.ok(!db.includes(p.draw.publicKey));
+});
+
+test("only shuffler j may post round j, with the right sizes and a valid round signature", async () => {
+  const { c, ps } = await fullCircle(4);
+  await advance(DAY);
+  const d = svc.draw(c.cid);
+  const shufflerIKs = d.shufflers.map((id) => ps.find((p) => p.id === id)!.ik.publicKey);
+  await assert.rejects(svc.postRound(c.cid, 0, await signed(ps[0], c.cid, "round", { attempt: 0, list: [], roundSig: "0x" + "00".repeat(64) })), /onion/);
+  for (const p of ps) {
+    const onion = await cc.buildOnion(p.draw.publicKey, shufflerIKs, c.cid, 0);
+    await svc.postOnion(c.cid, await signed(p, c.cid, "onion", { attempt: 0, onion: b64(onion) }));
+  }
+  await assert.rejects(svc.postOnion(c.cid, await signed(ps[1], c.cid, "onion", { attempt: 0, onion: b64(new Uint8Array(cc.onionBytes(4, 0))) })), /already/);
+  const input = svc.draw(c.cid).onions.map((o) => unb64(o.onion));
+  const wrong = ps.find((p) => p.id === d.shufflers[1])!;
+  const out = await cc.peelAndShuffle(ps[0].ik, input, c.cid, 0, 0, 4);
+  const msg = cc.roundMessage({ circleId: c.cid, attempt: 0, round: 0, inputHash: await cc.listHash(input), outputHash: await cc.listHash(out) });
+  await assert.rejects(svc.postRound(c.cid, 0, await signed(wrong, c.cid, "round", { attempt: 0, list: out.map(b64), roundSig: await sign(wrong.ivk, msg) })), /another shuffler/);
+  await assert.rejects(svc.postRound(c.cid, 0, await signed(ps[0], c.cid, "round", { attempt: 0, list: out.slice(1).map(b64), roundSig: await sign(ps[0].ivk, msg) })), /4 entries/);
+  await assert.rejects(svc.postRound(c.cid, 0, await signed(ps[0], c.cid, "round", { attempt: 0, list: out.map(b64), roundSig: await sign(wrong.ivk, msg) })), /roundSig/);
+  await svc.postRound(c.cid, 0, await signed(ps[0], c.cid, "round", { attempt: 0, list: out.map(b64), roundSig: await sign(ps[0].ivk, msg) }));
+});
+
+test("a no-go starts a fresh attempt; three failures cancel the circle", async () => {
+  const { c, ps } = await fullCircle(3);
+  await advance(DAY);
+  await runDraw(c.cid, ps, { noGo: ps[2] });
+  assert.equal(svc.draw(c.cid).attempt, 1);
+  assert.equal(circleState(c.cid), "DRAWING");
+  await runDraw(c.cid, ps, { noGo: ps[1] });
+  await runDraw(c.cid, ps, { noGo: ps[1] });
+  assert.equal(circleState(c.cid), "CANCELLED");
+  for (const p of ps) assert.equal(promiseOf(p).state, "RETURNED");
+});
+
+test("a member who never posts their onion is dropped after a day and the draw runs again", async () => {
+  const { c, ps } = await fullCircle(4);
+  await advance(DAY);
+  const d = svc.draw(c.cid);
+  const shufflerIKs = d.shufflers.map((id) => ps.find((p) => p.id === id)!.ik.publicKey);
+  for (const p of ps.slice(0, 3)) {
+    await svc.postOnion(c.cid, await signed(p, c.cid, "onion", { attempt: 0, onion: b64(await cc.buildOnion(p.draw.publicKey, shufflerIKs, c.cid, 0)) }));
+  }
+  await advance(DAY);
+  assert.equal(svc.draw(c.cid).attempt, 1);
+  assert.equal(svc.member(ps[3].id!).state, "REMOVED");
+  assert.equal(promiseOf(ps[3]).state, "RETURNED");
+  await runDraw(c.cid, ps.slice(0, 3));
+  assert.equal(circleState(c.cid), "MAKING");
+});
+
+test("if the record can't be written, the draw retries it and still locks", async () => {
+  const { c, ps } = await fullCircle(3);
+  await advance(DAY);
+  hat.fail = true;
+  await runDraw(c.cid, ps);
+  assert.equal(circleState(c.cid), "DRAWING");
+  hat.fail = false;
+  await advance(60_000);
+  assert.equal(circleState(c.cid), "MAKING");
+});
+
+test("making starts only once the record is committed; a lost record is written again", async () => {
+  const { c, ps } = await fullCircle(3);
+  await advance(DAY);
+  hat.status = "pending";
+  await runDraw(c.cid, ps);
+  assert.equal(circleState(c.cid), "DRAWING");
+  assert.equal(svc.lockView(c.cid).recordTxHash, `0x${"ab".repeat(31)}01`);
+  const asked = hat.asked;
+  await advance(10_000);
+  assert.ok(hat.asked > asked, "the driver looks at a pending record again");
+  assert.equal(circleState(c.cid), "DRAWING");
+
+  // The transaction was dropped: the hub writes the record again and follows the new one.
+  hat.status = "gone";
+  await advance(10_000);
+  hat.status = "committed";
+  await advance(10_000);
+  assert.equal(circleState(c.cid), "MAKING");
+  assert.ok(hat.records.length >= 2);
+  assert.ok(hat.records.every((r) => r === hat.records[0]));
+  assert.notEqual(svc.lockView(c.cid).recordTxHash, `0x${"ab".repeat(31)}01`);
+});
+
+test("a record still pending when sealing would close cancels the circle", async () => {
+  const { c, ps } = await fullCircle(3);
+  await advance(DAY);
+  hat.status = "pending";
+  await runDraw(c.cid, ps);
+  await advance(3 * DAY);
+  assert.equal(circleState(c.cid), "CANCELLED");
+  for (const p of ps) assert.equal(promiseOf(p).state, "RETURNED");
+});
+
