@@ -557,3 +557,25 @@ export function recordMessage(f: { circleId: string; ik: string }) {
   return concat(enc.encode(CIRCLE_DOMAIN.record), circleIdBytes(f.circleId), fromHex(f.ik, 32));
 }
 
+// ---------- chip in: the honoree's wrapped content key ----------
+
+async function chipInKey(z: Uint8Array, zo: Uint8Array, circleId: string, requestId: number) {
+  const ad = concat(circleIdBytes(circleId), u64be(requestId));
+  return { key: await hkdfAesKey(concat(z, zo), concat(enc.encode(CIRCLE_DOMAIN.chipIn), ad)), aad: ad };
+}
+
+/** Maker side: W_h, opened by the honoree only once r is released. */
+export async function wrapForHonoree(maker: KeyPair, honoreeIK: Hex, openingPublic: Hex, circleId: string, requestId: number, ck: Uint8Array, nonce?: Uint8Array) {
+  if (ck.length !== 32) throw new RangeError("content key must be 32 bytes");
+  const { key, aad } = await chipInKey(await dh(maker, honoreeIK), await dh(maker, openingPublic), circleId, requestId);
+  return aeadSeal(key, ck, aad, nonce);
+}
+
+/** Honoree side, after the opening. */
+export async function unwrapForHonoree(honoree: KeyPair, opening: KeyPair, makerPublic: Hex, circleId: string, requestId: number, wrapped: Uint8Array) {
+  const { key, aad } = await chipInKey(await dh(honoree, makerPublic), await dh(opening, makerPublic), circleId, requestId);
+  const ck = await aeadOpen(key, wrapped, aad);
+  if (ck.length !== 32) throw new Error("decryption failed");
+  return ck;
+}
+
