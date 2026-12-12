@@ -178,6 +178,188 @@ create table if not exists events (
 );
 create index if not exists events_entity on events(entity, entity_id);
 
+-- ---------- sealed circles (deliverables/29 §5.1) ----------
+
+-- cid is the 16-byte circle id used in every signed message and seal; id is internal.
+create table if not exists circles (
+  id                  integer primary key,
+  cid                 text not null unique,
+  code                text not null unique,
+  name                text not null,
+  template            text not null,
+  settings            text not null,
+  host_member_id      integer,
+  promise_amount      text not null,
+  join_by             integer not null,
+  seal_by             integer not null,
+  opens_at            integer not null,
+  state               text not null,
+  draw_attempt        integer not null default 0,
+  draw_started_at     integer,
+  shufflers           text,
+  final_list_sha256   text,
+  opening_private_enc text,
+  opening_public      text,
+  record              text,
+  record_tx_hash      text,
+  pot_invoice         text,
+  -- The round before (run it again) or the circle letters were started from (§4.10).
+  after_circle_id     integer references circles(id),
+  next_check_at       integer not null default 0,
+  created_at          integer not null
+);
+create index if not exists circles_due on circles(state, next_check_at);
+create index if not exists circles_after on circles(after_circle_id);
+
+create table if not exists members (
+  id              integer primary key,
+  circle_id       integer not null references circles(id),
+  role            text not null check (role in ('member', 'honoree')),
+  handle          text not null,
+  ik              text not null,
+  ivk             text not null,
+  state           text not null check (state in ('PENDING', 'IN', 'LEFT', 'REMOVED')),
+  created_at      integer not null,
+  joined_at       integer,
+  left_at         integer,
+  -- Day and month, sealed under the circle key; the hub can't read it (§4.10.4).
+  birthday_blob   blob,
+  -- Counted showed-up statements presented at join, and the share of the promise put down (§4.10.6).
+  record_count    integer not null default 0,
+  share_bps       integer not null default 10000 check (share_bps in (0, 5000, 10000)),
+  unique (circle_id, handle),
+  unique (circle_id, ik),
+  unique (circle_id, ivk)
+);
+
+create table if not exists onions (
+  circle_id integer not null references circles(id),
+  attempt   integer not null,
+  member_id integer not null references members(id),
+  blob      blob not null,
+  sig       text not null,
+  primary key (circle_id, attempt, member_id)
+);
+
+create table if not exists rounds (
+  circle_id   integer not null references circles(id),
+  attempt     integer not null,
+  j           integer not null,
+  shuffler_id integer not null references members(id),
+  list        blob not null,
+  sig         text not null,
+  primary key (circle_id, attempt, j)
+);
+
+create table if not exists gos (
+  circle_id integer not null references circles(id),
+  attempt   integer not null,
+  member_id integer not null references members(id),
+  ok        integer not null,
+  sig       text not null,
+  primary key (circle_id, attempt, member_id)
+);
+
+create table if not exists cards (
+  circle_id integer not null references circles(id),
+  member_id integer not null references members(id),
+  blob      blob not null,
+  primary key (circle_id, member_id)
+);
+
+-- One piece slot per member (the giver). The server never knows whom it is for.
+create table if not exists pieces (
+  circle_id    integer not null references circles(id),
+  member_id    integer not null references members(id),
+  tag          blob not null,
+  body_blob_id integer not null references blobs(id),
+  sealed_at    integer not null,
+  primary key (circle_id, member_id)
+);
+
+-- A promise: a hub hold invoice the hub itself can settle (§4.7). preimage_enc is the hub's
+-- preimage Q, encrypted at rest.
+create table if not exists promises (
+  id                 integer primary key,
+  circle_id          integer not null references circles(id),
+  -- A member may get a new promise link if the first one lapsed; at most one is live.
+  member_id          integer not null references members(id),
+  payment_hash       text not null unique,
+  preimage_enc       text not null,
+  amount             text not null,
+  hub_invoice        text,
+  invoice_expires_at integer,
+  hold_expires_at    integer,
+  state              text not null,
+  release_reason     text,
+  paid_on_to         text,
+  next_check_at      integer not null default 0,
+  created_at         integer not null,
+  held_at            integer,
+  settled_at         integer,
+  returned_at        integer
+);
+create index if not exists promises_active on promises(state, next_check_at);
+
+-- A member whose piece didn't come. draw_key is the public half of the draw key they revealed
+-- to prove it; the card is sealed under the circle key. promise_id is the kept promise that pays,
+-- or null for an unpaid notice: the one who missed put down no promise (§4.10.6), and a
+-- volunteer seals the backup as a piece to backup_key (volunteer_tag, volunteer_body_blob_id).
+--   WAITING  open for a backup maker      TAKEN    a backup request is running
+--   DELIVERED the backup was paid for, or a volunteer sealed it
+--   OWED     the deadline passed: pay the person waiting
+--   PAYING   a payout to them is in flight PAID    paid to the person waiting
+--   UNMADE   an unpaid notice nobody made
+create table if not exists waiting (
+  id         integer primary key,
+  circle_id  integer not null references circles(id),
+  member_id  integer not null unique references members(id),
+  draw_key   text not null,
+  card       blob not null,
+  backup_key text not null,
+  review_key text not null,
+  promise_id integer unique references promises(id),
+  request_id integer references requests(id),
+  state      text not null check (state in ('WAITING', 'TAKEN', 'DELIVERED', 'OWED', 'PAYING', 'PAID', 'UNMADE')),
+  volunteer_member_id    integer references members(id),
+  volunteer_deliverer_id integer references deliverers(id),
+  volunteer_tag          blob,
+  volunteer_body_blob_id integer references blobs(id),
+  created_at integer not null,
+  unique (circle_id, draw_key)
+);
+
+-- Money the hub sends on from kept promises: to a person left waiting, or to the pot keeper.
+create table if not exists payouts (
+  id           integer primary key,
+  circle_id    integer not null references circles(id),
+  kind         text not null check (kind in ('waiting', 'pot')),
+  waiting_id   integer references waiting(id),
+  invoice      text not null,
+  payment_hash text not null unique,
+  amount       text not null,
+  state        text not null check (state in ('SENDING', 'SENT', 'PAID', 'FAILED')),
+  attempts     integer not null default 0,
+  error        text,
+  next_check_at integer not null default 0,
+  created_at   integer not null
+);
+
+create table if not exists claims (
+  circle_id integer not null references circles(id),
+  member_id integer not null references members(id),
+  draw_key  text not null,
+  sig       text not null,
+  primary key (circle_id, member_id)
+);
+
+create table if not exists on_call (
+  circle_id    integer not null references circles(id),
+  deliverer_id integer not null references deliverers(id),
+  sealed_key   blob not null,
+  primary key (circle_id, deliverer_id)
+);
+
 `;
 
 // Bumped when the schema changes. There are no migrations yet: an older database is refused.
