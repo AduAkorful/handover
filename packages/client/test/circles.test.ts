@@ -1,0 +1,276 @@
+// Sealed circles end to end: Member devices against the real API, circle service, engine and
+// drivers over HTTP, with a fake hub node and a clock the test moves (deliverables/29 §8).
+import { strict as assert } from "node:assert";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, test } from "node:test";
+import { createApi as createServer } from "../../../apps/backend/src/api.ts";
+import { CircleDriver } from "../../../apps/backend/src/circle-driver.ts";
+import { AtRest, CircleService } from "../../../apps/backend/src/circles.ts";
+import { openDb } from "../../../apps/backend/src/db.ts";
+import { Driver } from "../../../apps/backend/src/driver.ts";
+import { offchainHatWriter } from "../../../apps/backend/src/hat.ts";
+import { Service } from "../../../apps/backend/src/service.ts";
+import { DEFAULT_CONFIG } from "../../../apps/backend/src/types.ts";
+import { FakeFiber } from "../../../apps/backend/test/fake-fiber.ts";
+import { generateEd25519, type Hex } from "../../crypto/src/handover.ts";
+import { createApi, Deliverer, fiberNodeInvoicer, Member, MemoryStore, type Payer, VerificationError } from "../src/index.ts";
+
+const HOUR = 3600_000, DAY = 24 * HOUR;
+const PROMISE = 5_0000_0000n;
+const te = new TextEncoder(), td = new TextDecoder();
+const quiet = { info() {}, error() {} };
+
+let fiber: FakeFiber, circles: CircleService, circleDriver: CircleDriver, engine: Driver, server: ReturnType<typeof createServer>, base: string;
+let clock: number;
+
+const wallet = (): Payer => ({
+  async pay(invoice) { fiber.buyerPays(invoice.slice(4) as Hex); },
+  async preimage() { return null; },
+});
+const opts = () => ({ now: () => clock, currency: "Fibt" as const });
+
+beforeEach(async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "handover-circles-client-"));
+  const cfg = { ...DEFAULT_CONFIG, blobDir: path.join(dir, "blobs"), pollMs: 5, heldPollMs: 5 };
+  const db = openDb(path.join(dir, "t.db"));
+  fiber = new FakeFiber();
+  const svc = new Service(db, fiber, cfg);
+  engine = new Driver(db, fiber, cfg, quiet);
+  circles = new CircleService(db, fiber, cfg, new AtRest(randomBytes(32)), { requests: svc, hubKey: await generateEd25519() });
+  clock = Date.now();
+  circles.now = () => clock;
+  fiber.now = () => clock;
+  circleDriver = new CircleDriver(circles, offchainHatWriter(quiet), quiet);
+  server = createServer(svc, quiet, circles).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterEach(() => server.close());
+
+/** The hub catches up with everything due now (both drivers, polling at once). */
+async function hub(rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    circles.db.exec("update promises set next_check_at = 0; update pledges set next_check_at = 0; update payouts set next_check_at = 0");
+    await engine.tick();
+    await circleDriver.tick();
+  }
+}
+
+async function advance(ms: number) {
+  clock += ms;
+  await hub();
+}
+
+/** Every device does what it owes, and the hub reacts, until nobody has anything left to do. */
+async function settle(ms: Member[]) {
+  for (let i = 0; i < 20; i++) {
+    let any = false;
+    for (const m of ms) if ((await m.tick()).length) any = true;
+    await hub(2);
+    if (!any) return;
+  }
+  throw new Error("devices never settled");
+}
+
+const LOOP = { who: "loop", ask: "card", seal: ["write", "file"], miss: "backup", names: "reveal" } as const;
+
+test("a creative exchange of 4 with one miss: draw, cards, pieces, a backup paid on delivery, one opening", async () => {
+  const api = createApi(base);
+  const { member: host, code, circleKey } = await Member.create(api, new MemoryStore(), wallet(), {
+    name: "Winter zine swap", template: "exchange", settings: LOOP, promiseShannons: PROMISE,
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "host", card: "a zine about rivers",
+  }, opts());
+  const ms = [host];
+  for (const [handle, card] of [["ama", "anything with birds"], ["kofi", "a short comic"], ["esi", "a poem, please"]])
+    ms.push(await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle, card }, opts()));
+  await hub();
+  assert.equal((await host.view()).members.filter((m) => m.state === "IN").length, 4);
+
+  // The draw runs on the devices alone; the hub only passes lists around.
+  await advance(DAY);
+  await settle(ms);
+  const v = await host.view();
+  assert.equal(v.state, "MAKING");
+  for (const m of ms) {
+    const hat = await m.checkHat();
+    assert.ok(hat.recordMatches && hat.finalListMatches && hat.mySeatOnce);
+    assert.equal(hat.onchain, false);
+    assert.equal(hat.chainStatus, "offchain");
+    assert.equal((await m.checkHat({ onChain: true })).chainStatus, "offchain");
+  }
+
+  // Cards went to givers; each device reads the card of the one person it makes for.
+  await settle(ms);
+  const cards = new Map([["host", "a zine about rivers"], ["ama", "anything with birds"], ["kofi", "a short comic"], ["esi", "a poem, please"]]);
+  const forWhom = new Map<Member, string>();
+  for (const m of ms) {
+    const p = await m.myPerson();
+    const who = [...cards].find(([, text]) => text === p.card)?.[0];
+    assert.ok(who && who !== m.handle, `${m.handle} reads someone else's card`);
+    forWhom.set(m, who!);
+  }
+  assert.equal(new Set(forWhom.values()).size, 4);
+
+  // Everyone but one seals; the one they make for sees nothing waiting.
+  const misser = ms[2];
+  for (const m of ms) if (m !== misser) await m.seal({ content: te.encode(`for ${forWhom.get(m)}`), name: "piece.txt", type: "text/plain", hint: { kind: "text", text: "unfold slowly" } });
+  const waiter = ms.find((m) => m.handle === forWhom.get(misser))!;
+  for (const m of ms) assert.equal((await m.arrived()).length, m === waiter ? 0 : 1);
+  assert.equal((await ms.find((m) => m !== waiter)!.arrived())[0].hint?.kind, "text");
+
+  // Sealing closes: the waiting device asks for a backup with no name on it. If the hub is still
+  // settling the missed promise, the device is told to ask again, and does on its next step.
+  await advance(3 * DAY);
+  const kept = circles.db.prepare("select id from promises where state = 'KEPT'").get() as { id: number };
+  circles.db.prepare("update promises set state = 'KEEPING' where id = ?").run(kept.id);
+  assert.ok(!(await waiter.tick()).includes("waiting"));
+  circles.db.prepare("update promises set state = 'KEPT' where id = ?").run(kept.id);
+  assert.ok((await waiter.tick()).includes("waiting"));
+  await settle(ms);
+  const giver = ms.find((m) => m !== misser && m !== waiter)!;
+  const [notice] = await giver.backupCards();
+  assert.equal(notice.card, cards.get(waiter.handle));
+  assert.equal(notice.amount, PROMISE.toString());
+
+  // A member who sealed makes the backup with their maker account; the hub pays on delivery.
+  const maker = await Deliverer.create(createApi(base), new MemoryStore(), fiberNodeInvoicer(fiber), { handle: `${giver.handle}_makes`, displayName: giver.handle }, { currency: "Fibt" });
+  await maker.createOffer({ title: "Backup zines", priceShannons: 1n, deliveryWindowSec: 3600 });
+  await assert.rejects(misser.takeBackup(maker, notice.id), /whose piece is sealed/);
+  const taken = await giver.takeBackup(maker, notice.id);
+  await settle(ms);
+  await giver.deliverBackup(maker, taken.requestId, te.encode("a backup zine about rivers"));
+  await hub();
+  assert.equal((await createApi(base).request(taken.requestId)).state, "DELIVERED");
+  assert.equal((await createApi(base).request(taken.requestId)).preimage, null);
+  await assert.rejects(waiter.open(), /not open yet/);
+
+  // The opening: every device checks the released key against the record and opens what's theirs.
+  await advance(2 * DAY);
+  for (const m of ms) {
+    const opened = await m.open();
+    assert.equal(opened.length, 1, m.handle);
+    if (m === waiter) {
+      assert.equal(td.decode(opened[0].content), "a backup zine about rivers");
+      assert.equal(opened[0].backup?.handle, maker.handle);
+    } else {
+      assert.equal(td.decode(opened[0].content), `for ${m.handle}`);
+      assert.equal(opened[0].name, "piece.txt");
+      const from = ms.find((x) => forWhom.get(x) === m.handle)!;
+      assert.equal(opened[0].from?.handle, from.handle);
+    }
+  }
+
+  const statement = await giver.showedUp();
+  assert.equal(statement.handle, giver.handle);
+  await assert.rejects(misser.showedUp(), /no piece of yours/);
+
+  // A thank-you for the backup goes to its maker's inbox, not to the circle's notes.
+  const [backup] = await waiter.open();
+  await waiter.thank(backup, "Rivers! Thank you.");
+  assert.deepEqual(await maker.thanks(taken.requestId), ["Rivers! Thank you."]);
+  assert.deepEqual((await createApi(base).circles.notes(waiter.cid)).notes, []);
+});
+
+test("no promise behind a miss: the notice goes up unpaid, a member volunteers, and it opens at the opening", async () => {
+  const a = await loopCircle("host", ["ama", "kofi", "esi"]);
+  const b = await loopCircle("yaw", ["ama", "kofi", "esi"]);
+  await runToOpening([...a, ...b]);
+  const api = createApi(base);
+  const { member: host, code, circleKey } = await Member.create(api, new MemoryStore(), wallet(), {
+    name: "Spring swap", template: "exchange", settings: { ...LOOP, record: { min: 2, share: "none" } }, promiseShannons: PROMISE,
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "host", card: "anything",
+  }, opts());
+  const ama = await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle: "ama", card: "birds", record: [a[1], b[1]] }, opts());
+  assert.deepEqual(ama.joined, { recordCount: 2, share: 0 });
+  const ms = [host, ama];
+  for (const h of ["kofi", "esi"]) ms.push(await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle: h, card: h }, opts()));
+  await hub();
+  assert.equal((await ama.view()).members.find((m) => m.handle === "ama")!.state, "IN");
+  assert.equal((await ama.view()).promise, null);
+
+  await advance(DAY);
+  await settle(ms);
+  await settle(ms);
+  for (const m of ms) if (m !== ama) await m.seal({ content: te.encode(`from ${m.handle}`) });
+  const waiter = (await Promise.all(ms.map(async (m) => [m, (await m.arrived()).length] as const))).find(([, n]) => n === 0)![0];
+  await advance(3 * DAY);
+  await settle(ms);
+  const helper = ms.find((m) => m !== waiter && m !== ama)!;
+  const [notice] = await helper.backupCards();
+  assert.equal(notice.unpaid, true);
+  assert.equal(notice.amount, "0");
+  await helper.volunteer(notice.id, { content: te.encode("made for you, for nothing"), name: "gift.txt" });
+  await advance(2 * DAY);
+  const opened = await waiter.open();
+  assert.equal(opened.length, 1);
+  assert.equal(td.decode(opened[0].content), "made for you, for nothing");
+  assert.equal(opened[0].volunteered, true);
+  assert.equal(opened[0].from?.handle, helper.handle);
+  await waiter.thank(opened[0], "Thank you for stepping in.");
+  assert.deepEqual(await helper.thanks(), ["Thank you for stepping in."]);
+});
+
+test("letters: the honoree joins with their code; writers seal to them; everything opens together", async () => {
+  const api = createApi(base);
+  const settings = { who: "one", ask: "host", prompt: "A memory with Dami", seal: ["write"], miss: "none", names: "reveal" } as const;
+  const { member: host, code, circleKey, honoreeCode } = await Member.create(api, new MemoryStore(), wallet(), {
+    name: "Letters for Dami", template: "letters", settings, promiseShannons: 0n,
+    joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 3 * DAY, handle: "host", honoree: "dami",
+  }, opts());
+  const ana = await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle: "ana" }, opts());
+  const dami = await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle: "dami", honoreeCode: honoreeCode! }, opts());
+  await hub();
+
+  // Writers see each other. dami, and anyone who just asks, get a count and no names or keys.
+  const seen = async (m: Member) => (await m.view()).members.map((x) => x.handle).sort();
+  const cid = host.cid, anaKey = (await host.view()).members.find((x) => x.handle === "ana")!.ik;
+  assert.deepEqual(await seen(host), ["ana", "dami", "host"]);
+  assert.deepEqual(await seen(ana), ["ana", "dami", "host"]);
+  const anaId = (await ana.view()).members.find((x) => x.handle === "ana")!.id;
+  const asAsker = await fetch(`${base}/circles/${cid}?member=${anaId}`).then((r) => r.json());
+  for (const v of [await dami.view(), await api.circles.view(cid), asAsker]) {
+    assert.deepEqual(v.hidden, { writers: 2, sealed: 0 });
+    assert.deepEqual(v.members.map((x: { handle: string }) => x.handle), ["dami"]);
+    assert.ok(!JSON.stringify(v).includes(anaKey));
+    assert.ok(!JSON.stringify(v).includes('"ana"'));
+  }
+  // dami signing for the page, or claiming to be ana, gets no further.
+  const asDami = await (dami as any).signed("view", {});
+  assert.deepEqual((await api.circles.viewAs(cid, asDami)).hidden, { writers: 2, sealed: 0 });
+  await assert.rejects(api.circles.viewAs(cid, { ...asDami, member: anaId }), /doesn't verify/);
+
+  await advance(DAY);
+  assert.equal((await host.view()).state, "MAKING");
+  assert.equal((await ana.myPerson()).prompt, "A memory with Dami");
+  await host.seal({ content: te.encode("The lake, 2019") });
+  await ana.seal({ content: te.encode("Your laugh") });
+  assert.equal((await dami.arrived()).length, 2);
+  assert.deepEqual((await dami.view()).hidden, { writers: 2, sealed: 2 });
+  await advance(2 * DAY);
+  assert.deepEqual(await seen(dami), ["ana", "dami", "host"]);
+  const letters = await dami.open();
+  assert.deepEqual(letters.map((l) => td.decode(l.content)).sort(), ["The lake, 2019", "Your laugh"]);
+  assert.deepEqual(letters.map((l) => l.from?.handle).sort(), ["ana", "host"]);
+});
+
+test("a device refuses a draw where the hub swapped the shufflers", async () => {
+  const api = createApi(base);
+  const { member: host, code, circleKey } = await Member.create(api, new MemoryStore(), wallet(), {
+    name: "Gift draw", template: "gift", settings: LOOP, promiseShannons: PROMISE,
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "host",
+  }, opts());
+  const ms = [host];
+  for (const handle of ["ama", "kofi"]) ms.push(await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle }, opts()));
+  await hub();
+  await advance(DAY);
+  const c = circles.circle((await host.view()).cid);
+  const ids = JSON.parse(c.shufflers!) as number[];
+  circles.db.prepare("update circles set shufflers = ? where id = ?").run(JSON.stringify([...ids].reverse()), c.id);
+  await assert.rejects(ms[1].tick(), (e) => e instanceof VerificationError && /other shufflers/.test(e.message));
+});
+
