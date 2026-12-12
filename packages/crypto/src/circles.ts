@@ -187,3 +187,112 @@ export async function trialOpen(own: KeyPair, blobs: Uint8Array[], domain: strin
   return found;
 }
 
+// ---------- the draw: onions, rounds, shufflers ----------
+
+function layerExtra(attempt: number, round: number) {
+  return concat(u8(attempt), u8(round));
+}
+
+/**
+ * Wrap a draw key in one layer per shuffler; shufflers[0] peels first. `ephs` and `nonces`
+ * (one per layer, outermost first) are for test vectors only.
+ */
+export async function buildOnion(drawKey: Hex, shufflers: Hex[], circleId: string, attempt: number, test?: { ephs: KeyPair[]; nonces: Uint8Array[] }) {
+  let blob = fromHex(drawKey, DRAW_KEY_BYTES);
+  for (let j = shufflers.length - 1; j >= 0; j--) {
+    blob = await sealTo(shufflers[j], blob, CIRCLE_DOMAIN.layer, circleId, layerExtra(attempt, j), {
+      eph: test?.ephs[j], nonce: test?.nonces[j],
+    });
+  }
+  return blob;
+}
+
+/** Expected size of an onion entry after `peeled` of `k` layers are removed. */
+export function onionBytes(k: number, peeled: number) {
+  return DRAW_KEY_BYTES + (k - peeled) * LAYER_OVERHEAD;
+}
+
+/** A uniform integer in [0, n) from crypto randomness, by rejection sampling. */
+export function randomBelow(n: number, rand: (buf: Uint32Array) => Uint32Array = (b) => globalThis.crypto.getRandomValues(b)): number {
+  if (!Number.isInteger(n) || n <= 0 || n > 2 ** 32) throw new RangeError(`bad bound ${n}`);
+  const limit = 2 ** 32 - (2 ** 32 % n);
+  const buf = new Uint32Array(1);
+  for (;;) {
+    rand(buf);
+    if (buf[0] < limit) return buf[0] % n;
+  }
+}
+
+/** Fisher–Yates, in place. */
+export function shuffle<T>(items: T[], rand?: (buf: Uint32Array) => Uint32Array): T[] {
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = randomBelow(i + 1, rand);
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Shuffler j's round: peel its layer off every entry, check they all open, are the right
+ * size and are distinct, then shuffle. Throws if anything is wrong, so the member signs no-go.
+ */
+export async function peelAndShuffle(own: KeyPair, list: Uint8Array[], circleId: string, attempt: number, round: number, k: number, rand?: (buf: Uint32Array) => Uint32Array) {
+  const out: Uint8Array[] = [];
+  const want = onionBytes(k, round + 1);
+  for (const entry of list) {
+    if (entry.length !== onionBytes(k, round)) throw new Error("an entry has the wrong size");
+    let inner: Uint8Array;
+    try {
+      inner = await openFrom(own, entry, CIRCLE_DOMAIN.layer, circleId, layerExtra(attempt, round));
+    } catch {
+      throw new Error("an entry doesn't open");
+    }
+    if (inner.length !== want) throw new Error("an entry has the wrong size");
+    out.push(inner);
+  }
+  const seen = new Set(out.map((b) => toHex(b)));
+  if (seen.size !== out.length) throw new Error("two entries are the same");
+  return shuffle(out, rand);
+}
+
+/** Members who shuffle, in peel order: the host first, then by SHA-256(circle_id ‖ IK). */
+export async function pickShufflers(circleId: string, hostIK: Hex, memberIKs: Hex[], max = MAX_SHUFFLERS): Promise<Hex[]> {
+  const others = await Promise.all(
+    memberIKs.filter((ik) => ik.toLowerCase() !== hostIK.toLowerCase()).map(async (ik) => ({
+      ik,
+      rank: toHex(await sha256(concat(enc.encode(CIRCLE_DOMAIN.shuffler), circleIdBytes(circleId), fromHex(ik, 32)))),
+    })),
+  );
+  others.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0));
+  return [hostIK, ...others.slice(0, Math.min(memberIKs.length, max) - 1).map((o) => o.ik)];
+}
+
+/** Canonical encoding of a list of blobs, for hashing: u32be count ‖ (u32be length ‖ bytes)… */
+export function encodeList(list: Uint8Array[]): Uint8Array {
+  return concat(u32be(list.length), ...list.flatMap((b) => [u32be(b.length), b]));
+}
+
+export async function listHash(list: Uint8Array[]): Promise<Hex> {
+  return toHex(await sha256(encodeList(list)));
+}
+
+/**
+ * Checks a member runs on the final list before signing go. Returns this member's seat.
+ * Signature chain and "my onion is in the posted list" are checked by the caller, which has them.
+ */
+export function findSeat(finalList: Uint8Array[], drawKey: Hex, n: number): number {
+  if (finalList.length !== n) throw new Error(`the final list has ${finalList.length} entries, expected ${n}`);
+  if (finalList.some((x) => x.length !== DRAW_KEY_BYTES)) throw new Error("an entry in the final list isn't a key");
+  if (new Set(finalList.map((b) => toHex(b))).size !== n) throw new Error("the final list has a repeated entry");
+  const mine = fromHex(drawKey, DRAW_KEY_BYTES);
+  const seats = finalList.flatMap((x, i) => (sameBytes(x, mine) ? [i] : []));
+  if (seats.length !== 1) throw new Error("my draw key isn't in the final list");
+  return seats[0];
+}
+
+/** In a loop the member at seat i makes for seat i+1, and receives from seat i−1. */
+export const personOf = (seat: number, n: number) => (seat + 1) % n;
+export const giverOf = (seat: number, n: number) => (seat - 1 + n) % n;
+
