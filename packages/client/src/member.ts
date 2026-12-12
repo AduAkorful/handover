@@ -517,6 +517,92 @@ export class Member {
     return this.drawKey((await this.api.circles.lock(this.cid)).attempt) ?? null;
   }
 
+  // ---------- backups ----------
+
+  /** No tag opened for this member when sealing closed: post an unnamed notice with their card, sealed under the circle key. */
+  /** Posts the waiting notice; false when the hub says to ask again shortly (the missed promise is still being kept). */
+  private async askForBackup(): Promise<boolean> {
+    const { lock } = await this.checkHat();
+    // Saved before posting, so a retry reuses the same keys.
+    if (!this.s.backup) {
+      this.s.backup = { b: await generateX25519(), rk: await generateEd25519(), waitingId: 0 };
+      await this.persist();
+    }
+    const { b, rk } = this.s.backup;
+    const card = await cc.sealForCircle(hexBytes(this.s.circleKey!), this.cid, WAITING_PURPOSE, cc.pad(te.encode(this.s.card ?? ""), cc.CARD_BYTES));
+    let r;
+    try {
+      r = await this.api.circles.postWaiting(this.cid, await this.signed("waiting", {
+        drawPrivate: this.drawKey(lock.attempt).privateKey, card: toBase64(card), backupKey: b.publicKey, reviewKey: rk.publicKey,
+      }));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 503) return false;
+      throw e;
+    }
+    this.s.backup.waitingId = r.waitingId;
+    await this.persist();
+    return true;
+  }
+
+  /** Pins the backup maker's keys once it's taken, and asks to be paid if nobody made it. */
+  private async followBackup(v: CircleView): Promise<string[]> {
+    const me = await this.api.circles.me(this.cid, await this.signed("mine", {}));
+    const w = me.waiting;
+    if (!w || !this.s.backup) return [];
+    if (w.backupKey !== this.s.backup.b.publicKey) throw new VerificationError("the hub has another backup key for you");
+    if (w.requestId == null && this.s.backup.requestId != null) {
+      // The maker's request ended without a delivery: the notice is open again, or owed to you.
+      delete this.s.backup.requestId;
+      await this.persist();
+    }
+    if (w.requestId != null && this.s.backup.requestId !== w.requestId) {
+      const req = await this.api.request(w.requestId);
+      if (req.kind !== "single" || req.buyerPublicKey !== this.s.backup.b.publicKey || req.reviewPublicKey !== this.s.backup.rk.publicKey)
+        throw new VerificationError("the backup request isn't sealed to your backup key");
+      const pinned: BuyerRequestSecrets = {
+        requestId: w.requestId, paymentHash: req.paymentHash, handle: req.deliverer.handle,
+        delivererX25519: req.deliverer.x25519PublicKey, delivererSigning: req.deliverer.signingPublicKey,
+        b: this.s.backup.b, rk: this.s.backup.rk, createdAt: Date.now(),
+      };
+      await this.store.set(KEYS.request(w.requestId), pinned);
+      this.s.backup.requestId = w.requestId;
+      await this.persist();
+      return ["backup taken"];
+    }
+    if (w.state === "OWED" && this.opts.invoicer && v.state !== "BACKUP") {
+      const amount = BigInt(w.amount);
+      const invoice = await this.opts.invoicer.invoice({
+        amount, preimage: toHex(cc.newSecret32()), currency: this.opts.currency ?? "Fibt", description: `Kept promise, circle ${this.cid}`,
+      });
+      await this.api.circles.waitingPayout(this.cid, await this.signed("waiting-payout", { invoice }));
+      return ["paid out"];
+    }
+    return [];
+  }
+
+  /** Waiting notices this member could make a backup for, with their cards opened under the circle key. */
+  async backupCards() {
+    if (!this.s.circleKey) throw new Error("this device has no circle key; open the invite link again");
+    const list = await this.api.circles.waiting(this.cid);
+    // Your own notice is left out: making your own backup would give away whose it is.
+    const own = this.s.backup?.waitingId;
+    return (await readCards(list, hexBytes(this.s.circleKey), this.cid)).filter((c) => !own || c.id !== own);
+  }
+
+  /** Make a backup: becomes a request to this member's maker account, paid by the hub on delivery. */
+  async takeBackup(maker: Deliverer, waitingId: number) {
+    const payload = JSON.stringify({ waitingId, delivererId: maker.id });
+    const time = this.now();
+    const env = await this.signedRaw("take", payload, time);
+    const makerSig = await maker.signCircleAction(this.cid, "take", payload, time);
+    return this.api.circles.take(this.cid, waitingId, { ...env, makerSig });
+  }
+
+  /** Deliver a backup: the existing delivery, sealed to the waiting member's backup key. */
+  deliverBackup(maker: Deliverer, requestId: number, data: Uint8Array) {
+    return maker.deliver(requestId, { data });
+  }
+
   // ---------- signing ----------
 
   private signed(action: string, payload: unknown) {
