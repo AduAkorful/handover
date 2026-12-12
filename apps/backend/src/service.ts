@@ -316,6 +316,286 @@ export class Service {
     return this.view(requestId);
   }
 
+  // ---------- subcontracting (E) ----------
+
+  /**
+   * The deliverer hands an OPEN single request to another deliverer for a margin. The hub
+   * stores what the subcontractor needs: the request and K_i sealed to them, and the
+   * deliverer's signed delegation. The hub never sees P_i. The margin invoice comes later
+   * (subMargin), once the subcontractor's payout is held, so until then the deliverer's node
+   * has no invoice on this hash and can still deliver the request itself.
+   */
+  async subcontract(requestId: number, p: { subHandle: string; margin: string; handoff: string; delegation: string }) {
+    const { req, pledge } = this.requestWithPledge(requestId);
+    if (req.kind !== "single") throw new UserError("only a single request can be handed on", 400);
+    if (pledge.funded_by === "hub") throw new UserError("a circle backup can't be handed on", 400);
+    if (req.state !== "OPEN") throw new UserError(`request is ${req.state}; only an OPEN request can be handed on`, 409);
+    const now = Date.now();
+    if (now >= req.delivery_deadline) throw new UserError("the delivery deadline has passed", 409);
+    if (this.liveSubcontract(req.id)) throw new UserError("this request is already handed on; take it back first", 409);
+    // The subcontractor's payout hold must fit inside the buyer's hold (I9, payoutNeedMs).
+    if (pledge.hold_expires_at == null || pledge.hold_expires_at - now <= payoutNeedMs(this.cfg, this.cfg.subcontractHoldMs))
+      throw new UserError("too close to the payment's hold limit for a subcontractor to be paid", 409);
+    const d = this.deliverer(req.deliverer_id);
+    const sub = this.db.prepare("select * from deliverers where handle = ?").get(String(p.subHandle ?? "")) as DelivererRow | undefined;
+    if (!sub) throw new UserError("subcontractor not found", 404);
+    if (sub.id === d.id) throw new UserError("a request can't be handed to its own deliverer");
+    const margin = parseAmount(p.margin);
+    if (margin <= 0n || margin >= BigInt(pledge.payout_amount))
+      throw new UserError(`margin must be more than 0 and less than the payout (${pledge.payout_amount})`);
+    const handoff = decodeBase64(p.handoff, "handoff");
+    if (handoff.length < MIN_SEALED || handoff.length > MAX_HANDOFF_BYTES) throw new UserError("handoff has a bad size");
+    const msg = delegationMessage({
+      requestId: req.id, paymentHash: pledge.payment_hash, subSigningPublicKey: sub.signing_public_key as Hex,
+      subX25519PublicKey: sub.x25519_public_key as Hex, margin,
+    });
+    if (!SIG.test(p.delegation ?? "") || !(await verify(d.signing_public_key, msg, p.delegation)))
+      throw new UserError("delegation signature does not match this request, subcontractor and margin", 401);
+
+    try {
+      tx(this.db, () => {
+        const cur = this.req(req.id);
+        if (cur.state !== "OPEN") throw new UserError(`request is ${cur.state}; only an OPEN request can be handed on`, 409);
+        this.db.prepare(
+          `insert into subcontracts (request_id, sub_deliverer_id, margin, handoff, delegation, state, created_at)
+           values (?, ?, ?, ?, ?, 'ACTIVE', ?)`,
+        ).run(req.id, sub.id, margin.toString(), handoff.toString("base64"), p.delegation, now);
+        this.note(req.id, cur.state, { subcontract: "handed", to: sub.handle, margin: margin.toString() });
+      });
+    } catch (e) {
+      if (e instanceof Error && /UNIQUE/.test(e.message)) throw new UserError("this request is already handed on; take it back first", 409);
+      throw e;
+    }
+    return this.view(requestId);
+  }
+
+  /** The deliverer takes the request back, or the subcontractor declines it. Only before delivery. */
+  async endSubcontract(requestId: number, p: { signature: string }) {
+    const { req, pledge } = this.requestWithPledge(requestId);
+    const sub = this.liveSubcontract(requestId);
+    if (!sub) throw new UserError("this request is not handed on", 409);
+    if (sub.state !== "ACTIVE") throw new UserError("the subcontractor has already delivered", 409);
+    const msg = subEndMessage({ requestId, paymentHash: pledge.payment_hash });
+    if (!SIG.test(p.signature ?? "")) throw new UserError("signature must be a 64-byte signature in hex");
+    const by = (await verify(this.deliverer(req.deliverer_id).signing_public_key, msg, p.signature))
+      ? "deliverer"
+      : (await verify(this.deliverer(sub.sub_deliverer_id).signing_public_key, msg, p.signature)) ? "subcontractor" : null;
+    if (!by) throw new UserError("signature is not the deliverer's or the subcontractor's", 401);
+    tx(this.db, () => {
+      const r = this.db.prepare("update subcontracts set state = 'ENDED', ended_at = ?, ended_by = ? where id = ? and state = 'ACTIVE'")
+        .run(Date.now(), by, sub.id);
+      if (r.changes !== 1) throw new UserError("the subcontract changed; try again", 409);
+      this.note(req.id, req.state, { subcontract: by === "deliverer" ? "taken back" : "declined" });
+    });
+    return this.view(requestId);
+  }
+
+  /**
+   * The subcontractor's node holds the hub's payout. They sign that, so the deliverer's
+   * device knows the margin it is about to be paid comes from a real delivery (not from the
+   * hub probing for P_i) before it releases P_i.
+   */
+  async subHeld(requestId: number, p: { signature: string }) {
+    const { pledge } = this.requestWithPledge(requestId);
+    const sub = this.liveSubcontract(requestId, "DELIVERED");
+    if (!sub) throw new UserError("no delivered subcontract on this request", 409);
+    const msg = subHeldMessage({ requestId, paymentHash: pledge.payment_hash, amount: BigInt(pledge.payout_amount) });
+    if (!SIG.test(p.signature ?? "") || !(await verify(this.deliverer(sub.sub_deliverer_id).signing_public_key, msg, p.signature)))
+      throw new UserError("signature is not the subcontractor's statement for this payout", 401);
+    if (!sub.held_signature) {
+      this.db.prepare("update subcontracts set held_signature = ? where id = ?").run(p.signature, sub.id);
+      this.note(requestId, this.req(requestId).state, { subcontract: "payout held by subcontractor" });
+    }
+    return this.view(requestId);
+  }
+
+  /**
+   * The deliverer's device, having checked the subcontractor's held statement, posts its
+   * margin invoice sealed to the subcontractor and signed. Sealed because fnn invoices carry no
+   * payment secret: whoever knows the exact amount could pay it and learn P_i. Re-posting
+   * (a fresh invoice) is allowed, only with the deliverer's signature.
+   */
+  async subMargin(requestId: number, p: { sealedInvoice: string; signature: string }) {
+    const { req, pledge } = this.requestWithPledge(requestId);
+    const sub = this.liveSubcontract(requestId, "DELIVERED");
+    if (!sub) throw new UserError("no delivered subcontract on this request", 409);
+    if (!sub.held_signature) throw new UserError("the subcontractor has not confirmed the payout is held yet", 409);
+    const sealed = decodeBase64(p.sealedInvoice, "sealedInvoice");
+    if (sealed.length < MIN_SEALED || sealed.length > 4096) throw new UserError("sealedInvoice has a bad size");
+    const msg = subMarginMessage({ requestId, paymentHash: pledge.payment_hash, sealedSha256: toHex(await sha256(sealed)) });
+    if (!SIG.test(p.signature ?? "") || !(await verify(this.deliverer(req.deliverer_id).signing_public_key, msg, p.signature)))
+      throw new UserError("signature is not the deliverer's for this margin invoice", 401);
+    this.db.prepare("update subcontracts set margin_invoice = ?, margin_signature = ? where id = ?").run(sealed.toString("base64"), p.signature, sub.id);
+    this.note(requestId, req.state, { subcontract: "margin invoice sent" });
+    return this.view(requestId);
+  }
+
+  /** The newest subcontract on a request, live ones only unless asked (state). */
+  private liveSubcontract(requestId: number, state?: "ACTIVE" | "DELIVERED") {
+    return this.db.prepare(
+      `select * from subcontracts where request_id = ? and ${state ? "state = ?" : "state <> 'ENDED'"} order by id desc limit 1`,
+    ).get(...(state ? [requestId, state] : [requestId])) as unknown as SubcontractRow | undefined;
+  }
+
+  private subcontractView(requestId: number) {
+    const s = this.db.prepare("select * from subcontracts where request_id = ? order by id desc limit 1").get(requestId) as unknown as SubcontractRow | undefined;
+    if (!s) return null;
+    const sd = this.deliverer(s.sub_deliverer_id);
+    return {
+      handle: sd.handle,
+      signingPublicKey: sd.signing_public_key,
+      x25519PublicKey: sd.x25519_public_key,
+      margin: s.margin,
+      /** Sealed to the subcontractor; only their device can read it. */
+      marginInvoice: s.margin_invoice,
+      marginSignature: s.margin_signature,
+      handoff: s.handoff,
+      delegation: s.delegation,
+      heldSignature: s.held_signature,
+      state: s.state,
+      endedBy: s.ended_by,
+    };
+  }
+
+  /** An event that changes no state, kept in the request's history. */
+  private note(requestId: number, state: string, detail: unknown) {
+    this.db.prepare("insert into events (entity, entity_id, from_state, to_state, cause, detail, at) values ('request', ?, ?, ?, 'api', ?, ?)")
+      .run(requestId, state, state, JSON.stringify(detail), Date.now());
+  }
+
+  /** For a pooled request, `paymentHash` picks the asking backer's pledge (their invoice, key, secret). */
+  view(requestId: number, paymentHash?: string) {
+    const r = this.req(requestId);
+    if (r.kind === "pooled") return this.poolView(r, paymentHash);
+    const { req, pledge } = this.requestWithPledge(requestId);
+    const d = this.deliverer(req.deliverer_id);
+    return {
+      id: req.id,
+      kind: "single" as const,
+      deliverer: { handle: d.handle, x25519PublicKey: d.x25519_public_key, signingPublicKey: d.signing_public_key },
+      buyerPublicKey: pledge.buyer_public_key,
+      requestCiphertext: req.request_ciphertext,
+      state: req.state,
+      status: statusWord(pledge.state),
+      asset: req.asset,
+      amount: pledge.amount,
+      payoutAmount: pledge.payout_amount,
+      paymentHash: pledge.payment_hash,
+      // The deliverer's device rebuilds P_i from its seed and this slot.
+      slot: pledge.slot,
+      invoice: pledge.state === "AWAITING_PAYMENT" ? pledge.hub_invoice : null,
+      invoiceExpiresAt: pledge.invoice_expires_at,
+      deliveryDeadline: req.delivery_deadline,
+      holdExpiresAt: pledge.hold_expires_at,
+      releaseReason: pledge.release_reason,
+      ciphertextSha256: req.ciphertext_sha256,
+      commitment: req.commitment,
+      reviewPublicKey: pledge.review_public_key,
+      preview: req.preview ? { mime: req.preview_mime, data: req.preview } : null,
+      // P_i lets the buyer decrypt; it exists only once the deliverer has been paid (I2, I5),
+      // and for a circle backup only from the opening.
+      preimage: pledge.state === "SETTLED" && !this.backupLocked(req.id) ? pledge.preimage : null,
+      hubFunded: pledge.funded_by === "hub",
+      pledgeState: pledge.state,
+      subcontract: this.subcontractView(req.id),
+    };
+  }
+
+  /**
+   * A receipt anyone can check offline with verifyReceipt(): the payment settled, and the
+   * deliverer signed that they delivered this file and preview to this buyer.
+   */
+  receipt(requestId: number, paymentHash?: string): Receipt {
+    const req = this.req(requestId);
+    const pledge = this.pledgeFor(req, paymentHash);
+    const done = req.kind === "pooled" ? pledge.state === "SETTLED" : req.state === "DELIVERED";
+    if (!done || !pledge.preimage) throw new UserError("receipts exist only for delivered requests", 409);
+    if (this.backupLocked(req.id)) throw new UserError("this backup's receipt is ready at the opening", 409);
+    const d = this.deliverer(req.deliverer_id);
+    const review = this.db.prepare("select * from reviews where pledge_id = ?").get(pledge.id) as ReviewRow | undefined;
+    const pooled = req.kind === "pooled";
+    return {
+      version: 1,
+      requestId: req.id,
+      deliverer: { handle: d.handle, signingPublicKey: d.signing_public_key },
+      paymentHash: pledge.payment_hash,
+      preimage: pledge.preimage,
+      amount: pledge.amount,
+      asset: pledge.asset,
+      deliveredAt: (pooled ? pledge.settled_at : req.delivered_at)!,
+      ciphertextSha256: req.ciphertext_sha256 as Hex,
+      buyerPublicKey: pledge.buyer_public_key,
+      reviewPublicKey: pledge.review_public_key,
+      previewSha256: req.preview_sha256!,
+      ...(pooled ? { wrappedKeySha256: sha256Hex(Buffer.from(pledge.wrapped_key!, "base64")) } : {}),
+      commitment: (pooled ? pledge.commitment : req.commitment)!,
+      ...(subcontractReceipt(pooled ? null : this.subcontractView(req.id))),
+      review: review
+        ? { rating: review.rating, text: review.text, showPreview: !!review.show_preview, signature: review.signature, createdAt: review.created_at }
+        : null,
+    };
+  }
+
+  /** A review, signed with the key the buyer made when asking. Only for delivered requests; one each. */
+  async review(requestId: number, p: { rating: number; text: string; showPreview: boolean; signature: string; paymentHash?: string }) {
+    const req = this.req(requestId);
+    const pledge = this.pledgeFor(req, p.paymentHash);
+    if (req.kind === "pooled" ? pledge.state !== "SETTLED" : req.state !== "DELIVERED")
+      throw new UserError("only a delivered request can be reviewed", 409);
+    if (typeof p.text !== "string") throw new UserError("text is required (it may be empty)");
+    if (Buffer.byteLength(p.text) > MAX_REVIEW_TEXT_BYTES) throw new UserError("review text is too long");
+    if (!Number.isInteger(p.rating) || p.rating < 1 || p.rating > 5) throw new UserError("rating must be 1-5");
+    const msg = await reviewMessage({ requestId, paymentHash: pledge.payment_hash, rating: p.rating, text: p.text, showPreview: !!p.showPreview });
+    if (!SIG.test(p.signature ?? "") || !(await verify(pledge.review_public_key, msg, p.signature)))
+      throw new UserError("review is not signed by this request's buyer", 401);
+    try {
+      this.db.prepare("insert into reviews (pledge_id, request_id, rating, text, show_preview, signature, created_at) values (?, ?, ?, ?, ?, ?, ?)")
+        .run(pledge.id, requestId, p.rating, p.text, p.showPreview ? 1 : 0, p.signature, Date.now());
+    } catch (e) {
+      if (/UNIQUE|PRIMARY KEY/.test(String(e))) throw new UserError("this request already has a review", 409);
+      throw e;
+    }
+    return this.receipt(requestId, pledge.payment_hash);
+  }
+
+  /** Public reviews on a deliverer's page, each with its receipt; previews only where the buyer allowed it. */
+  reviews(handle: string, limit = 20) {
+    const d = this.db.prepare("select id from deliverers where handle = ?").get(handle) as { id: number } | undefined;
+    if (!d) throw new UserError("deliverer not found", 404);
+    const summary = this.db.prepare(
+      `select count(*) count, avg(rating) average from reviews r join requests q on q.id = r.request_id where q.deliverer_id = ?`,
+    ).get(d.id) as { count: number; average: number | null };
+    const rows = this.db.prepare(
+      `select r.request_id, p.payment_hash, q.preview_mime, q.preview from reviews r
+       join requests q on q.id = r.request_id join pledges p on p.id = r.pledge_id
+       where q.deliverer_id = ? order by r.created_at desc limit ?`,
+    ).all(d.id, Math.min(Math.max(limit, 1), 100)) as { request_id: number; payment_hash: Hex; preview_mime: string | null; preview: string | null }[];
+    return {
+      count: summary.count,
+      average: summary.average == null ? null : Math.round(summary.average * 10) / 10,
+      reviews: rows.map((r) => {
+        const receipt = this.receipt(r.request_id, r.payment_hash);
+        const preview = receipt.review?.showPreview && r.preview ? { mime: r.preview_mime, data: r.preview } : null;
+        return { receipt, preview };
+      }),
+    };
+  }
+
+  events(requestId: number) {
+    this.req(requestId);
+    return this.db.prepare(
+      `select entity, entity_id, from_state, to_state, cause, detail, at from events
+       where (entity = 'request' and entity_id = ?)
+          or (entity = 'pledge' and entity_id in (select id from pledges where request_id = ?)) order by id`,
+    ).all(requestId, requestId);
+  }
+
+  blobPath(requestId: number): string | null {
+    const req = this.db.prepare("select deliverable_blob_id from requests where id = ?").get(requestId) as RequestRow | undefined;
+    if (!req?.deliverable_blob_id) return null;
+    return (this.db.prepare("select storage_path from blobs where id = ?").get(req.deliverable_blob_id) as { storage_path: string }).storage_path;
+  }
+
   // ---------- helpers ----------
 
   /** Public profile: what a buyer's browser needs to encrypt a request. */
