@@ -1,0 +1,52 @@
+{"at":"2026-12-07T20:19:53.554Z","case":"decline","i":1,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:20:25.231Z","case":"decline","i":2,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:20:56.806Z","case":"decline","i":3,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:21:57.075Z","case":"cancel-open","i":1,"ok":true,"cancel_returned":"Cancelled","pay_result":"payment Failed: InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:21:57.700Z","case":"cancel-open","i":2,"ok":true,"cancel_returned":"Cancelled","pay_result":"payment Failed: InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:21:58.241Z","case":"cancel-open","i":3,"ok":true,"cancel_returned":"Cancelled","pay_result":"payment Failed: InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:02.869Z","case":"decline","i":1,"ok":true,"cancel_returned":"Cancelled","release_ms":1039,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:04.513Z","case":"decline","i":2,"ok":true,"cancel_returned":"Cancelled","release_ms":1027,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:06.063Z","case":"decline","i":3,"ok":true,"cancel_returned":"Cancelled","release_ms":1029,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:07.616Z","case":"decline","i":4,"ok":true,"cancel_returned":"Cancelled","release_ms":1030,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:09.178Z","case":"decline","i":5,"ok":true,"cancel_returned":"Cancelled","release_ms":1029,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:10.729Z","case":"decline","i":6,"ok":true,"cancel_returned":"Cancelled","release_ms":1026,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:12.281Z","case":"decline","i":7,"ok":true,"cancel_returned":"Cancelled","release_ms":1027,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:13.835Z","case":"decline","i":8,"ok":true,"cancel_returned":"Cancelled","release_ms":1027,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:15.384Z","case":"decline","i":9,"ok":true,"cancel_returned":"Cancelled","release_ms":1032,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:16.938Z","case":"decline","i":10,"ok":true,"cancel_returned":"Cancelled","release_ms":1030,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:22:18.492Z","case":"expiry","i":1,"ok":false,"error":"timeout waiting for buyer payment Failed (last: false)"}
+{"at":"2026-12-07T20:27:19.946Z","case":"expiry","i":2,"ok":false,"error":"timeout waiting for buyer payment Failed (last: false)"}
+{"at":"2026-12-07T20:32:21.449Z","case":"expiry","i":3,"ok":false,"error":"timeout waiting for buyer payment Failed (last: false)"}
+{"at":"2026-12-07T20:37:22.848Z","case":"after-payout","i":1,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:37:54.438Z","case":"after-payout","i":2,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:38:26.032Z","case":"after-payout","i":3,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:38:57.608Z","case":"payout-fails","i":1,"ok":false,"error":"timeout waiting for no pending TLCs (last: \"fetch failed\")"}
+{"at":"2026-12-07T20:39:38.913Z","case":"payout-fails","i":2,"ok":false,"error":"timeout waiting for no pending TLCs (last: \"fetch failed\")"}
+{"at":"2026-12-07T20:40:20.249Z","case":"payout-fails","i":3,"ok":false,"error":"timeout waiting for no pending TLCs (last: \"fetch failed\")"}
+{"at":"2026-12-07T20:41:01.812Z","case":"restart","i":1,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:41:39.981Z","case":"restart","i":2,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:42:20.038Z","case":"restart","i":3,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:42:58.220Z","case":"cancel-open","i":1,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:43:28.779Z","case":"cancel-open","i":2,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:43:59.326Z","case":"cancel-open","i":3,"ok":false,"error":"timeout waiting for no pending TLCs (last: false)"}
+{"at":"2026-12-07T20:45:16.550Z","case":"expiry","i":1,"ok":true,"invoice_expiry_s":20,"held_after_60s":true,"tlc_expiry_hours_ahead":174.6,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:46:18.377Z","case":"expiry","i":2,"ok":true,"invoice_expiry_s":20,"held_after_60s":true,"tlc_expiry_hours_ahead":222.6,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:47:20.027Z","case":"expiry","i":3,"ok":true,"invoice_expiry_s":20,"held_after_60s":true,"tlc_expiry_hours_ahead":290.6,"buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:48:21.636Z","case":"expired-unpaid","i":1,"ok":true,"pay_result":"send_payment refused: buyer.send_payment: InvalidParameter: Failed to validate payment request: \"invoice is expired\"","hub_status":"Expired"}
+{"at":"2026-12-07T20:48:36.701Z","case":"expired-unpaid","i":2,"ok":true,"pay_result":"send_payment refused: buyer.send_payment: InvalidParameter: Failed to validate payment request: \"invoice is expired\"","hub_status":"Expired"}
+{"at":"2026-12-07T20:48:51.755Z","case":"expired-unpaid","i":3,"ok":true,"pay_result":"send_payment refused: buyer.send_payment: InvalidParameter: Failed to validate payment request: \"invoice is expired\"","hub_status":"Expired"}
+{"at":"2026-12-07T20:49:06.794Z","case":"after-payout","i":1,"ok":true,"cancel_error":"hub.cancel_invoice: invoice can not be canceled because payment preimage already exists","hub_status":"Paid"}
+{"at":"2026-12-07T20:49:08.369Z","case":"after-payout","i":2,"ok":true,"cancel_error":"hub.cancel_invoice: invoice can not be canceled because payment preimage already exists","hub_status":"Paid"}
+{"at":"2026-12-07T20:49:09.938Z","case":"after-payout","i":3,"ok":true,"cancel_error":"hub.cancel_invoice: invoice can not be canceled because payment preimage already exists","hub_status":"Paid"}
+{"at":"2026-12-07T20:49:11.506Z","case":"payout-fails","i":1,"ok":false,"error":"timeout waiting for no pending TLCs (last: \"fetch failed\")"}
+{"at":"2026-12-07T20:49:52.891Z","case":"payout-fails","i":2,"ok":false,"error":"timeout waiting for no pending TLCs (last: \"fetch failed\")"}
+{"at":"2026-12-07T20:50:34.932Z","case":"payout-fails","i":3,"ok":false,"error":"timeout waiting for no pending TLCs (last: \"fetch failed\")"}
+{"at":"2026-12-07T20:51:17.107Z","case":"restart","i":1,"ok":true,"status_after_restart":"Received","cancel_returned":"Cancelled","buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:51:25.237Z","case":"restart","i":2,"ok":true,"status_after_restart":"Received","cancel_returned":"Cancelled","buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:51:35.495Z","case":"restart","i":3,"ok":true,"status_after_restart":"Received","cancel_returned":"Cancelled","buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:51:43.660Z","case":"cancel-open","i":1,"ok":true,"cancel_returned":"Cancelled","pay_result":"payment Failed: InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:51:44.207Z","case":"cancel-open","i":2,"ok":true,"cancel_returned":"Cancelled","pay_result":"payment Failed: InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:51:44.753Z","case":"cancel-open","i":3,"ok":true,"cancel_returned":"Cancelled","pay_result":"payment Failed: InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:52:00.403Z","case":"payout-fails","i":1,"ok":true,"payout_error":"send_payment refused: hub.send_payment: Send payment error: Failed to build route, PathFind error: no path found","cancel_returned":"Cancelled","buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:52:11.973Z","case":"payout-fails","i":2,"ok":true,"payout_error":"send_payment refused: hub.send_payment: Send payment error: Failed to build route, PathFind error: no path found","cancel_returned":"Cancelled","buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
+{"at":"2026-12-07T20:52:23.892Z","case":"payout-fails","i":3,"ok":true,"payout_error":"send_payment refused: hub.send_payment: Send payment error: Failed to build route, PathFind error: no path found","cancel_returned":"Cancelled","buyer_error":"InvoiceCancelled","hub_status":"Cancelled"}
