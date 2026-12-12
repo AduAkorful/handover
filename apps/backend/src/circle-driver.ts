@@ -88,6 +88,68 @@ export class CircleDriver {
     for (const r of payouts) await this.runPayout(r.id);
   }
 
+  // ---------- circles ----------
+
+  async runCircle(id: number) {
+    if (this.busyCircles.has(id)) return;
+    this.busyCircles.add(id);
+    try {
+      for (let i = 0; i < 5; i++) {
+        const before = this.circle(id);
+        if (!before || before.state === "OPENED" || before.state === "CANCELLED") return;
+        await this.stepCircle(before);
+        const after = this.circle(id)!;
+        if (after.state === before.state && after.draw_attempt === before.draw_attempt && after.record_tx_hash === before.record_tx_hash) return;
+      }
+    } catch (e) {
+      if (!(e instanceof TransitionError)) this.log.error("circle step failed", { circle: id, error: e instanceof Error ? e.message : String(e) });
+      this.laterCircle(id, this.now() + 5000);
+    } finally {
+      this.busyCircles.delete(id);
+    }
+  }
+
+  private async stepCircle(c: CircleRow) {
+    const now = this.now();
+    switch (c.state) {
+      case "OPEN":
+        if (now < c.join_by) return this.laterCircle(c.id, c.join_by);
+        return this.svc.closeSignups(c);
+      case "DRAWING":
+        if (c.record) return this.lockHat(c);
+        // Promises are held only until sealing closes: a draw still running then can't finish.
+        if (now >= c.seal_by) return this.cancelLate(c);
+        if (now >= (c.draw_started_at ?? 0) + DRAW_TIMEOUT_MS) return this.svc.drawTimedOut(c);
+        return this.laterCircle(c.id, Math.min((c.draw_started_at ?? now) + DRAW_TIMEOUT_MS, c.seal_by));
+      case "MAKING":
+        if (now < c.seal_by) return this.laterCircle(c.id, c.seal_by);
+        this.svc.closeSealing(c);
+        return;
+      case "BACKUP":
+        if (now < c.opens_at - HOUR) return this.laterCircle(c.id, c.opens_at - HOUR);
+        return this.svc.backupsClosed(c);
+      case "WAITING":
+        if (now < c.opens_at) return this.laterCircle(c.id, c.opens_at);
+        return this.svc.opened(c);
+    }
+  }
+
+  /** Write the draw record, then follow it until it's committed (or, past sealing close, give up). */
+  private async lockHat(c: CircleRow) {
+    if (this.now() >= c.seal_by) return this.cancelLate(c);
+    try {
+      const step = await this.svc.lockHat(c, this.hat);
+      if (step === "pending") this.laterCircle(c.id, this.now() + HAT_CHECK_MS);
+    } catch (e) {
+      this.log.error("writing the draw record failed", { circle: c.id, error: e instanceof Error ? e.message : String(e) });
+      this.laterCircle(c.id, this.now() + HAT_RETRY_MS);
+    }
+  }
+
+  private cancelLate(c: CircleRow) {
+    tx(this.db, () => this.svc.cancelFrom(c, "draw_ran_late"));
+  }
+
   // ---------- helpers ----------
 
   /** The hub must settle or cancel before this: the hold fails by itself HOLD_AUTO_FAIL before the TLC expires. */
