@@ -304,6 +304,219 @@ export class Member {
     return this.signed("cancel", {}).then((b) => this.api.circles.cancel(this.cid, b));
   }
 
+  // ---------- the stage machine ----------
+
+  /**
+   * Does whatever this device owes the circle right now: post the onion, shuffle, check and
+   * sign go, post the card, notice a missing piece and ask for a backup, take a payout owed.
+   * Safe to call as often as the app likes; returns what it did.
+   */
+  async tick(): Promise<string[]> {
+    const v = await this.view();
+    const done: string[] = [];
+    if (v.state === "DRAWING") done.push(...(await this.drawStep(v)));
+    if (["MAKING", "BACKUP", "WAITING", "OPENED"].includes(v.state) && v.settings.who === "loop" && this.s.role === "member" && this.inDraw(v)) {
+      if (v.state === "MAKING" && v.settings.ask === "card" && !this.s.cardPosted) {
+        await this.postCard();
+        done.push("card");
+      }
+      if (v.state === "BACKUP" && v.settings.miss === "backup" && !this.s.backup?.waitingId && (await this.arrived()).length === 0 && this.s.circleKey) {
+        if (await this.askForBackup()) done.push("waiting");
+      }
+    }
+    if (this.s.backup?.waitingId) done.push(...(await this.followBackup(v)));
+    return done;
+  }
+
+  private inDraw(v: CircleView) {
+    return v.members.some((m) => m.id === this.memberId && m.state === "IN");
+  }
+
+  private drawKey(attempt: number) {
+    return this.s.draws[String(attempt)];
+  }
+
+  private async drawStep(v: CircleView): Promise<string[]> {
+    const d = await this.api.circles.draw(this.cid);
+    if (!d.members.some((m) => m.id === this.memberId)) return [];
+    const done: string[] = [];
+    const iks = await this.checkShufflers(v, d);
+    if (!this.s.onions.includes(d.attempt)) {
+      this.s.draws[String(d.attempt)] ??= await generateX25519();
+      await this.persist();
+      const onion = await cc.buildOnion(this.drawKey(d.attempt).publicKey, iks, this.cid, d.attempt);
+      await this.api.circles.onion(this.cid, await this.signed("onion", { attempt: d.attempt, onion: toBase64(onion) }));
+      this.s.onions.push(d.attempt);
+      await this.persist();
+      done.push("onion");
+      return done;
+    }
+    const k = d.shufflers.length;
+    if (d.onions.length !== d.members.length) return done;
+    const lists = await this.checkRounds(d);
+    const j = d.rounds.length;
+    if (j < k && d.shufflers[j] === this.memberId) {
+      const out = await cc.peelAndShuffle(this.s.ik, lists[j], this.cid, d.attempt, j, k);
+      const roundSig = await sign(this.s.ivk, cc.roundMessage({
+        circleId: this.cid, attempt: d.attempt, round: j, inputHash: await cc.listHash(lists[j]), outputHash: await cc.listHash(out),
+      }));
+      await this.api.circles.round(this.cid, j, await this.signed("round", { attempt: d.attempt, list: out.map(toBase64), roundSig }));
+      done.push(`round ${j}`);
+      return done;
+    }
+    if (j === k && !this.s.wentGo[String(d.attempt)] && !d.gos.some((g) => g.memberId === this.memberId)) {
+      const final = lists[k];
+      const finalHash = await cc.listHash(final);
+      let ok = true;
+      try {
+        cc.findSeat(final, this.drawKey(d.attempt).publicKey, d.members.length);
+      } catch {
+        ok = false;
+      }
+      const goSig = await sign(this.s.ivk, cc.goMessage({ circleId: this.cid, attempt: d.attempt, ok, finalHash }));
+      if (ok) this.s.wentGo[String(d.attempt)] = finalHash;
+      await this.persist();
+      await this.api.circles.go(this.cid, await this.signed("go", { attempt: d.attempt, ok, goSig }));
+      done.push(ok ? "go" : "no-go");
+    }
+    return done;
+  }
+
+  /** The shufflers must be the ones every member can work out: the host, then by hash of IK. */
+  private async checkShufflers(v: CircleView, d: DrawView): Promise<Hex[]> {
+    const ikOf = new Map(d.members.map((m) => [m.id, m.ik]));
+    const host = v.members.find((m) => m.id === v.hostMemberId);
+    if (!host) throw new VerificationError("the host isn't in the draw");
+    const expected = await cc.pickShufflers(this.cid, host.ik, d.members.map((m) => m.ik));
+    const got = d.shufflers.map((id) => ikOf.get(id));
+    if (expected.length !== got.length || expected.some((ik, i) => ik !== got[i])) throw new VerificationError("the hub picked other shufflers");
+    return expected;
+  }
+
+  /** Every posted round is signed by its shuffler over exactly the list it was given. Returns input lists by round. */
+  private async checkRounds(d: DrawView): Promise<Uint8Array[][]> {
+    const ivkOf = new Map(d.members.map((m) => [m.id, m.ivk]));
+    const lists: Uint8Array[][] = [d.onions.map((o) => fromBase64(o.onion))];
+    for (const r of d.rounds) {
+      const input = lists[r.j], out = r.list.map(fromBase64);
+      if (r.shufflerId !== d.shufflers[r.j]) throw new VerificationError(`round ${r.j} came from the wrong shuffler`);
+      const msg = cc.roundMessage({
+        circleId: this.cid, attempt: d.attempt, round: r.j, inputHash: await cc.listHash(input), outputHash: await cc.listHash(out),
+      });
+      if (!(await verify(ivkOf.get(r.shufflerId)!, msg, r.sig))) throw new VerificationError(`round ${r.j}'s signature doesn't match its lists`);
+      lists.push(out);
+    }
+    return lists;
+  }
+
+  /**
+   * "Check the hat": the locked list is the one this device said go to, its own key is in it
+   * once, and the record is recomputed from what this device saw. `onchain` is false while the
+   * hub keeps the record offchain; with the CKB writer the app compares the transaction too.
+   */
+  /** Checks the locked draw against what this device agreed to; with `onChain`, also asks a CKB node for the record. */
+  async checkHat(opts: { onChain?: boolean } = {}): Promise<HatCheck & { lock: LockView; seat: number }> {
+    const v = await this.view();
+    const lock = await this.api.circles.lock(this.cid);
+    const final = lock.finalList.map((x) => fromHex(x, cc.DRAW_KEY_BYTES));
+    const finalHash = await cc.listHash(final);
+    const drawKey = this.drawKey(lock.attempt);
+    let seat = -1;
+    try {
+      seat = cc.findSeat(final, drawKey?.publicKey ?? "0x", final.length);
+    } catch {
+      seat = -1;
+    }
+    const record = await cc.hatRecord({ circleId: this.cid, finalHash, openingPublic: lock.openingPublic, opensAt: v.opensAt, n: final.length });
+    const check = {
+      finalListMatches: finalHash === lock.finalHash && this.s.wentGo[String(lock.attempt)] === finalHash,
+      recordMatches: record === lock.record && lock.opensAt === v.opensAt,
+      mySeatOnce: seat >= 0,
+      record: lock.record,
+      recordTxHash: lock.recordTxHash,
+    };
+    if (!check.finalListMatches || !check.recordMatches || !check.mySeatOnce) throw new VerificationError("the locked draw isn't the one you agreed to");
+    let chainStatus: HatCheck["chainStatus"] = "unchecked";
+    if (lock.recordTxHash == null || lock.recordTxHash === "offchain") chainStatus = "offchain";
+    else if (opts.onChain) chainStatus = await recordOnChain(this.opts.chain ?? {}, lock.recordTxHash, lock.record, (await this.api.hub()).chain?.lock ?? null);
+    return { ...check, onchain: chainStatus === "committed", chainStatus, lock, seat };
+  }
+
+  /** Who this member makes for: their card (or the host's prompt) and the key their piece is sealed to. */
+  async myPerson(): Promise<{ card: string | null; prompt: string | null; recipient: Hex; opening: Hex }> {
+    const v = await this.view();
+    if (v.settings.who === "one") {
+      const honoree = v.members.find((m) => m.role === "honoree");
+      if (!honoree || !v.openingPublic) throw new Error("the letters aren't open for writing yet");
+      return { card: null, prompt: v.settings.prompt ?? null, recipient: honoree.ik, opening: v.openingPublic };
+    }
+    const { lock, seat } = await this.checkHat();
+    const n = lock.finalList.length;
+    const recipient = lock.finalList[cc.personOf(seat, n)];
+    if (v.settings.ask !== "card") return { card: null, prompt: v.settings.prompt ?? null, recipient, opening: lock.openingPublic };
+    const { cards } = await this.api.circles.cards(this.cid);
+    let card: string | null = null;
+    try {
+      card = td.decode((await cc.findMyCard(this.drawKey(lock.attempt), cards.map(fromBase64), this.cid)).card);
+    } catch {
+      card = null; // their card isn't posted yet
+    }
+    return { card, prompt: null, recipient, opening: lock.openingPublic };
+  }
+
+  private async postCard() {
+    const { lock, seat } = await this.checkHat();
+    const giver = lock.finalList[cc.giverOf(seat, lock.finalList.length)];
+    const sealed = await cc.sealCard(giver, te.encode(this.s.card ?? ""), this.cid);
+    await this.api.circles.postCard(this.cid, await this.signed("card", { card: toBase64(sealed) }));
+    this.s.cardPosted = true;
+    await this.persist();
+  }
+
+  /** Seal (or replace, until sealing closes) this member's piece. The hint shows on the envelope before the opening. */
+  async seal(piece: { content: Uint8Array; name?: string; type?: string; hint?: cc.Hint }) {
+    const v = await this.view();
+    const { recipient, opening } = await this.myPerson();
+    const header: cc.PieceHeader = { name: piece.name, type: piece.type };
+    if (v.settings.names === "reveal") {
+      const msg = await cc.pieceSigMessage({ circleId: this.cid, recipient, content: piece.content, hint: piece.hint });
+      header.giver = { ivk: this.s.ivk.publicKey, sig: await sign(this.s.ivk, msg) };
+    } else {
+      header.reply = (await this.replyKey()).publicKey;
+    }
+    const sealed = await cc.sealPiece(recipient, opening, this.cid, { header, content: piece.content, hint: piece.hint });
+    return this.api.circles.postPiece(this.cid, await this.signed("piece", { tag: toBase64(sealed.tag), body: toBase64(sealed.body) }));
+  }
+
+  /** One reply key per member, saved before it goes into a piece, so a note sealed to it always opens here. */
+  private async replyKey() {
+    if (!this.s.replyKeys?.length) {
+      this.s.replyKeys = [await generateX25519()];
+      await this.persist();
+    }
+    return this.s.replyKeys[0];
+  }
+
+  /** Replacing is sealing again: the hub keeps the newest until sealing closes. */
+  replace(piece: { content: Uint8Array; name?: string; type?: string; hint?: cc.Hint }) {
+    return this.seal(piece);
+  }
+
+  /** "Something's waiting for you": the tags that open for this member, with their hints. The pieces stay shut until the opening. */
+  async arrived(): Promise<cc.OpenedTag[]> {
+    const own = await this.receivingKey();
+    if (!own) return [];
+    const { pieces } = await this.api.circles.pieces(this.cid);
+    return cc.findMyTags(own, pieces.map((p) => fromBase64(p.tag)), this.cid);
+  }
+
+  private async receivingKey(): Promise<KeyPair | null> {
+    if (this.s.role === "honoree") return this.s.ik;
+    const v = await this.view();
+    if (!v.locked) return null;
+    return this.drawKey((await this.api.circles.lock(this.cid)).attempt) ?? null;
+  }
+
   // ---------- signing ----------
 
   private signed(action: string, payload: unknown) {
