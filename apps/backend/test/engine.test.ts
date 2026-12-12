@@ -306,3 +306,79 @@ describe("single request", () => {
   });
 });
 
+describe("previews, receipts and reviews", () => {
+  beforeEach(() => setup());
+
+  test("a preview is signed into the commitment and shown with the delivery", async () => {
+    const preview = { mime: "text/plain", data: Buffer.from("Hello! (first 3 seconds)") };
+    const { id } = await delivered(preview);
+    const v = svc.view(id);
+    assert.deepEqual(v.preview, { mime: "text/plain", data: preview.data.toString("base64") });
+    const r = svc.receipt(id);
+    assert.ok(await matchesHash(preview.data, r.previewSha256));
+    assert.deepEqual(await verifyReceipt(r), { ok: true });
+  });
+
+  test("previews must be a small image or text", async () => {
+    const { id, hash } = await heldRequest();
+    const cases = [
+      { mime: "text/html", data: Buffer.from("<script>") },
+      { mime: "image/png", data: Buffer.alloc(0) },
+      { mime: "image/png", data: Buffer.alloc(cfg.maxPreviewBytes + 1) },
+    ];
+    for (const p of cases) await assert.rejects(svc.deliver(id, await delivery(id, hash, "x", payoutInvoice(hash), p)), /preview/);
+    assert.equal(svc.view(id).state, "OPEN");
+  });
+
+  test("receipt: only once delivered, and it verifies without the hub", async () => {
+    const { id, hash } = await heldRequest();
+    assert.throws(() => svc.receipt(id), /delivered/);
+    await svc.deliver(id, await delivery(id, hash));
+    await drain();
+    const r = svc.receipt(id);
+    assert.equal(r.preimage, slotSecret(SEED, 0));
+    assert.equal(r.review, null);
+    assert.deepEqual(await verifyReceipt(r), { ok: true });
+    assert.ok(await matchesHash(readFileSync(svc.blobPath(id)!), r.ciphertextSha256));
+  });
+
+  test("reviews: only from the buyer's key, only after delivery, one per request", async () => {
+    const { id, hash } = await heldRequest();
+    await assert.rejects(svc.review(id, await signedReview(id, hash)), /delivered/);
+    await svc.deliver(id, await delivery(id, hash));
+    await drain();
+    const stranger = await c.generateEd25519();
+    await assert.rejects(svc.review(id, await signedReview(id, hash, 5, "Great", true, stranger)), /signed/);
+    await assert.rejects(svc.review(id, { ...(await signedReview(id, hash)), rating: 4 }), /signed/);
+    await assert.rejects(svc.review(id, { ...(await signedReview(id, hash)), rating: 0 }), /rating/);
+    await assert.rejects(svc.review(id, { ...(await signedReview(id, hash)), text: "x".repeat(2001) }), /too long/);
+    const r = await svc.review(id, await signedReview(id, hash, 4, "Good, a bit late"));
+    assert.equal(r.review!.rating, 4);
+    assert.deepEqual(await verifyReceipt(r), { ok: true });
+    await assert.rejects(svc.review(id, await signedReview(id, hash)), /already/);
+  });
+
+  test("a released request can't be reviewed", async () => {
+    const { id, hash } = await heldRequest();
+    svc.decline(id);
+    await drain(3);
+    await assert.rejects(svc.review(id, await signedReview(id, hash)), /delivered/);
+  });
+
+  test("the deliverer's page: rating, receipts, and previews only where the buyer allowed", async () => {
+    const preview = { mime: "text/plain", data: Buffer.from("teaser") };
+    const a = await delivered(preview);
+    const b = await delivered(preview);
+    await svc.review(a.id, await signedReview(a.id, a.hash, 5, "Loved it", true));
+    await svc.review(b.id, await signedReview(b.id, b.hash, 4, "Good", false));
+    const page = svc.reviews("alice");
+    assert.equal(page.count, 2);
+    assert.equal(page.average, 4.5);
+    const byId = new Map(page.reviews.map((r) => [r.receipt.requestId, r]));
+    assert.deepEqual(byId.get(a.id)!.preview, { mime: "text/plain", data: preview.data.toString("base64") });
+    assert.equal(byId.get(b.id)!.preview, null);
+    for (const r of page.reviews) assert.deepEqual(await verifyReceipt(r.receipt), { ok: true });
+    assert.deepEqual(svc.profile("alice").rating, { count: 2, average: 4.5 });
+  });
+});
+
