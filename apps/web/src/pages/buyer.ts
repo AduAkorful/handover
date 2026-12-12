@@ -136,3 +136,30 @@ export const ask: Page = async ([handle, offerId]) => {
   ];
 };
 
+export const requests: Page = async () => {
+  const mine = await buyer().myRequests();
+  const rows = await Promise.all(mine.map(async (s) => ({ s, v: await api.request(s.requestId).catch(() => null) })));
+  return [
+    h("section", null, h("h1", null, "Your requests")),
+    rows.length ? sheet("canary",
+      h("div", { class: "sheethead" }, h("span", null, plural(rows.length, "request")), h("span", null, "On this device")),
+      h("ul", { class: "list" }, rows.map(({ s, v }) => h("li", null,
+        h("div", { class: "head" }, h("a", { href: `#/r/${s.requestId}` }, s.text ? clip(s.text) : `Request ${s.requestId}`)),
+        h("span", { class: "tag" }, `${v ? WORD[v.state] : "Unknown"} · @${s.handle} · ${when(s.createdAt)}`),
+      ))),
+    ) : h("p", { class: "lede" }, "Nothing yet. ", h("a", { href: "#/" }, "Find someone"), " and ask them for something."),
+  ];
+};
+
+const clip = (s: string, n = 70) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+const WORD: Record<string, string> = {
+  AWAITING_PAYMENT: "Waiting for payment", OPEN: "Reserved", DELIVERING: "Arriving", DELIVERED: "Delivered and paid", RELEASED: "Released, nothing paid", ABANDONED: "Not paid",
+};
+const RELEASED: Record<string, string> = {
+  declined: "They couldn't take this one on.",
+  deadline: "It wasn't delivered in time.",
+  hold_expiry: "It wasn't delivered in time.",
+  node_cancelled: "The payment was cancelled.",
+  payout_failed: "The delivery couldn't be completed.",
+};
+
