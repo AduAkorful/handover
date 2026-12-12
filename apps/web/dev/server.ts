@@ -1,0 +1,105 @@
+// Dev server for the web app, no dependencies: serves the repo's TypeScript to the browser
+// with types stripped (node:module stripTypeScriptTypes), runs the backend in-process
+// against the hub node, and forwards /rpc/buyer and /rpc/deliverer to the local testnet
+// nodes so a page can play both sides. Localhost only; not for deployment.
+//
+// Circles' dates are days apart by rule, so the dev server keeps a test clock: the circle
+// service reads Date.now() plus an offset, and POST /dev/clock {to} moves it forward (never
+// back) to a circle's next stage. Fiber still runs in real time, as in experiments e10 and e11.
+//
+//   node apps/web/dev/server.ts      then open http://127.0.0.1:8500/ (the app) or /apps/web/dev/harness.html
+//   HAT=ckb-testnet                  write draw records to CKB testnet with apps/backend/data/ckb.key
+import { createReadStream, existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import { stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createFiberClient } from "../../../packages/fiber-rpc/src/index.ts";
+import { createApi } from "../../backend/src/api.ts";
+import { CircleDriver } from "../../backend/src/circle-driver.ts";
+import { AtRest, CircleService } from "../../backend/src/circles.ts";
+import { openDb } from "../../backend/src/db.ts";
+import { Driver } from "../../backend/src/driver.ts";
+import { ckbHatWriter, offchainHatWriter } from "../../backend/src/hat.ts";
+import { loadAtRestKey, loadCkbKey, loadHubKey } from "../../backend/src/keys.ts";
+import { Service } from "../../backend/src/service.ts";
+import { DEFAULT_CONFIG } from "../../backend/src/types.ts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const SERVED = ["apps/web", "packages"].map((d) => path.join(ROOT, d) + path.sep);
+const PORT = Number(process.env.PORT ?? 8500);
+const NODES: Record<string, number> = { buyer: 8340, deliverer: 8342 };
+const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
+
+const dir = mkdtempSync(path.join(tmpdir(), "handover-web-"));
+const log = { info() {}, error: (m: string, d?: object) => console.error("[backend]", m, JSON.stringify(d)) };
+const hub = createFiberClient(process.env.HUB_RPC ?? "http://127.0.0.1:8341");
+const cfg = { ...DEFAULT_CONFIG, blobDir: path.join(dir, "blobs") };
+const svc = new Service(openDb(path.join(dir, "web.db")), hub, cfg);
+const driver = new Driver(svc.db, hub, cfg, log);
+svc.onChange = (id) => driver.kick(id);
+driver.start();
+
+const hatMode = process.env.HAT ?? "offchain";
+if (hatMode !== "offchain" && hatMode !== "ckb-testnet") throw new Error(`HAT=${hatMode}: use "offchain" or "ckb-testnet"`);
+const hat = hatMode === "ckb-testnet"
+  ? await ckbHatWriter({
+    rpcUrl: process.env.CKB_RPC ?? "https://testnet.ckbapp.dev/", privateKey: loadCkbKey(path.join(ROOT, "apps/backend/data/ckb.key")),
+    log: { info: (m, d) => console.log("[hat]", m, JSON.stringify(d ?? {})), error: log.error },
+  })
+  : offchainHatWriter(log);
+const circles = new CircleService(svc.db, hub, cfg, new AtRest(loadAtRestKey(path.join(dir, "at-rest.key"))), {
+  requests: svc, hubKey: await loadHubKey(path.join(dir, "hub-key.json")), chain: hat.chain,
+});
+let offset = 0;
+circles.now = () => Date.now() + offset;
+const circleDriver = new CircleDriver(circles, hat, log);
+circleDriver.start();
+
+const backend = createApi(svc, log, circles).listen(0, "127.0.0.1");
+await new Promise((r) => backend.once("listening", r));
+const backendPort = (backend.address() as { port: number }).port;
+
+function forward(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse, port: number, p: string) {
+  const out = httpRequest({ host: "127.0.0.1", port, path: p, method: req.method, headers: { "content-type": req.headers["content-type"] ?? "" } }, (r) => {
+    res.writeHead(r.statusCode ?? 502, { "content-type": r.headers["content-type"] ?? "application/octet-stream" });
+    r.pipe(res);
+  });
+  out.on("error", (e) => { res.writeHead(502); res.end(String(e)); });
+  req.pipe(out);
+}
+
+/** The test clock: GET reads the offset, POST {to} moves the circles' clock to `to` (forward only). */
+function clock(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) {
+  const reply = () => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ offset })); };
+  if (req.method !== "POST") return reply();
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", async () => {
+    const to = Number(JSON.parse(body || "{}").to);
+    if (Number.isSafeInteger(to)) offset = Math.max(offset, to - Date.now());
+    await circleDriver.tick().catch((e) => log.error("tick after clock move", { error: String(e) }));
+    reply();
+  });
+}
+
+createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  if (url.pathname === "/dev/clock") return clock(req, res);
+  if (url.pathname.startsWith("/api/")) return forward(req, res, backendPort, url.pathname.slice(4) + url.search);
+  const rpc = url.pathname.match(/^\/rpc\/(buyer|deliverer)$/);
+  if (rpc) return forward(req, res, NODES[rpc[1]], "/");
+  if (url.pathname === "/") { res.writeHead(302, { location: "/apps/web/index.html" }); return res.end(); }
+  const file = path.join(ROOT, decodeURIComponent(url.pathname));
+  if (!SERVED.some((d) => file.startsWith(d)) || !existsSync(file) || !statSync(file).isFile()) {
+    res.writeHead(404);
+    return res.end("not found");
+  }
+  if (file.endsWith(".ts")) {
+    res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
+    return res.end(stripTypeScriptTypes(readFileSync(file, "utf8"), { mode: "strip" }));
+  }
+  res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
+  createReadStream(file).pipe(res);
+}).listen(PORT, "127.0.0.1", () => console.log(`app http://127.0.0.1:${PORT}/  harness http://127.0.0.1:${PORT}/apps/web/dev/harness.html  (backend data in ${dir}, draw records ${hatMode})`));
