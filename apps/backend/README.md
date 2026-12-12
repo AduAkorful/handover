@@ -6,7 +6,7 @@ Runs the hub: issues hold invoices, tracks held payments, pays the deliverer on 
 
 **What the hub can and can't see:** it stores only ciphertext. It learns `P_i` when it pays the deliverer, but the deliverable key also needs `Z`, the X25519 secret shared by buyer and deliverer, so the hub can't read the deliverable. Crypto spec and test vectors: `packages/crypto` (vectors generated independently with Python's `cryptography` package).
 
-Node ≥ 22.18 runs the TypeScript directly; there are no dependencies.
+Node ≥ 22.18 runs the TypeScript directly. The one dependency, `@ckb-ccc/core`, writes draw records to CKB.
 
 ```bash
 npm test            # unit tests against a fake hub node
