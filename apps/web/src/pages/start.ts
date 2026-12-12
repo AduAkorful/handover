@@ -226,3 +226,52 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
   ];
 }
 
+// ---------- invite ----------
+
+export interface InviteLinks { code: string; circleKey: string; honoreeCode: string | null }
+const INVITE_KEY = (cid: string) => `handover.invite.${cid}`;
+export const rememberInvite = (cid: string, i: InviteLinks) => localStorage.setItem(INVITE_KEY(cid), JSON.stringify(i));
+export const savedInvite = (cid: string): InviteLinks | null => JSON.parse(localStorage.getItem(INVITE_KEY(cid)) ?? "null");
+const base = () => `${location.origin}${location.pathname}`;
+export const inviteLink = (code: string, key: string) => `${base()}#/c/${code}/${key}`;
+export const honoreeLink = (code: string, honoreeCode: string) => `${base()}#/c/${code}/for/${honoreeCode}`;
+
+/** The invitations to send. The circle key rides in the part of the address browsers never send to us. */
+export function inviteBlock(i: InviteLinks, v: CircleView) {
+  const who = v.settings.who === "one" ? v.settings.honoree : undefined;
+  const join = `Join by ${dayTime(v.joinBy)}`;
+  const list: Share[] = [{
+    link: inviteLink(i.code, i.circleKey), tab: "The writers", title: v.name,
+    top: who ? `Write to ${who}` : "You're invited to", detail: join,
+    text: who ? `We're writing to ${who}: ${v.name}. ${join}. Keep it between us: they won't see who's writing until it opens.` : `You're invited to ${v.name}. ${join}.`,
+    note: who ? `For everyone except ${who}.` : "People join from their browser, with nothing to install.",
+  }];
+  if (who && i.honoreeCode) list.push({
+    link: honoreeLink(i.code, i.honoreeCode), tab: `Only ${who}`, title: v.name,
+    top: "Sealed for you", detail: `They open ${dayTime(v.opensAt)}`,
+    text: `${who}, people are writing to you. ${join}, and the letters open together ${dayTime(v.opensAt)}.`,
+    note: `Send this one only to ${who}. It lets them open the letters on the day, and doesn't show who's writing before then.`,
+  });
+  return shareBlock(list);
+}
+
+export const invitePage: Page = async ([cid]) => {
+  const i = savedInvite(cid);
+  const v = await (await memberFor(cid)).view();
+  if (!i) throw new Error("This device doesn't have the invite link for that circle.");
+  const stage = h("div", { class: "stage" });
+  const names = v.members.filter((m) => m.role === "member").map((m) => m.handle);
+  queueMicrotask(() => {
+    const spec: RingSpec = v.settings.who === "one"
+      ? { shape: "one", seats: places(names.map((n) => ({ name: n, you: n === myName() }))), lines: "faint", rim: `Opens ${dayTime(v.opensAt)}`, hub: v.settings.honoree ?? "", label: "The circle so far" }
+      : { shape: "loop", seats: places(names.map((n) => ({ name: n, you: n === myName() }))), lines: "none", rim: `Opens ${dayTime(v.opensAt)}`, center: { big: `${names.length}`, small: "in so far" }, label: "The circle so far" };
+    liveRing(stage, spec);
+  });
+  return [
+    h("div", { class: "page-head" }, h("div", null, h("h1", null, "Invite your people"), h("p", null, `${v.name} is ready. Send the invite to your group chat, or let people scan the code. Sign-ups close ${dayTime(v.joinBy)}.`))),
+    h("div", { class: "cgrid" }, stage, h("div", { class: "card panel" },
+      h("h2", null, "Send the invite"),
+      inviteBlock(i, v),
+      h("a", { class: "btn alt", href: `#/circle/${cid}` }, "Open the circle"))),
+  ];
+};
