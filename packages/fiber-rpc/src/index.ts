@@ -143,6 +143,9 @@ function toPayment(raw: any): PaymentInfo {
 
 // fnn answers "not found" lookups with a generic error; these are the messages it uses.
 const NOT_FOUND = /not found/i;
+const NO_PATH = /no path found/i;
+/** A direct peer rejects a probe in well under a second. */
+const PROBE_WAIT_MS = 10_000;
 
 /**
  * `token`: a Biscuit for a node started with `rpc.biscuit_public_key`, sent as a Bearer
@@ -163,6 +166,50 @@ export function createFiberClient(url: string, opts: { timeoutMs?: number; token
     const body: any = await res.json();
     if (body.error) throw new FiberRpcError(method, body.error.code, body.error.message);
     return body.result;
+  }
+
+  // Payee → the last probe sent to it, so a payee that sits on one can't tie up a second.
+  const probes = new Map<string, Hex>();
+
+  /**
+   * Show fnn that the direct channel to this invoice's payee works. The probe carries the invoice's
+   * amount over that one hop, locked to a random hash: nobody can claim it, so the payee rejects
+   * it, and reaching the payee clears fnn's record of the failure up to that amount.
+   *
+   * The payout itself can't go over an explicit route: fnn takes no expiry cap there and adds up
+   * to 14 days, long enough for a payee to outlast the buyer's hold (experiments/e12).
+   */
+  async function probeDirect(invoiceAddress: string, tlcExpiryLimitMs?: number): Promise<boolean> {
+    const inv = toParsedInvoice((await call("parse_invoice", { invoice: invoiceAddress })).invoice);
+    const payee = inv.payeePublicKey;
+    if (!payee || inv.amount == null || inv.udtTypeScript) return false;
+    // A cap this short is the reason there is no path, and a probe can't change that.
+    if (tlcExpiryLimitMs != null && inv.finalExpiryDeltaMs != null && inv.finalExpiryDeltaMs + HOP_EXPIRY_DELTA_MS > tlcExpiryLimitMs) return false;
+    const status = async (hash: Hex) => {
+      try {
+        return (await call("get_payment", { payment_hash: hash })).status as string;
+      } catch (e) {
+        if (e instanceof FiberRpcError && NOT_FOUND.test(e.message)) return "Failed";
+        throw e;
+      }
+    };
+    const last = probes.get(payee);
+    if (last && (await status(last)) !== "Failed") return false;
+    const bytes = crypto.getRandomValues(new Uint8Array(32)); // web crypto: this client runs in browsers too
+    const hash: Hex = `0x${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+    try {
+      const { router_hops: router } = await call("build_router", { amount: hx(inv.amount), hops_info: [{ pubkey: payee }] });
+      probes.set(payee, hash);
+      await call("send_payment_with_router", { payment_hash: hash, router });
+    } catch (e) {
+      if (e instanceof FiberRpcError) return false; // not a direct peer, or not enough balance
+      throw e;
+    }
+    for (const end = Date.now() + PROBE_WAIT_MS; Date.now() < end; ) {
+      await new Promise((ok) => setTimeout(ok, 200));
+      if ((await status(hash)) === "Failed") return true;
+    }
+    return false;
   }
 
   return {
