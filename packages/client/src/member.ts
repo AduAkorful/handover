@@ -687,6 +687,20 @@ export class Member {
     return { ivk: header.giver.ivk, handle: v.members.find((m) => m.ivk === header.giver!.ivk)?.handle ?? null, sig: header.giver.sig, recipient };
   }
 
+  // ---------- host and extras ----------
+
+  /** The host lists a maker who can be called on for backups; the circle key is sealed to their key so they can read waiting cards. */
+  async addOnCall(handle: string) {
+    if (!this.s.circleKey) throw new Error("this device has no circle key");
+    const profile = await this.api.profile(handle);
+    const sealedKey = await cc.sealCircleKeyTo(profile.x25519PublicKey, hexBytes(this.s.circleKey), this.cid);
+    return this.api.circles.addOnCall(this.cid, await this.signed("on-call", { handle, sealedKey: toBase64(sealedKey) }));
+  }
+
+  async removeOnCall(handle: string) {
+    return this.api.circles.removeOnCall(this.cid, await this.signed("on-call-remove", { handle }));
+  }
+
   // ---------- signing ----------
 
   private signed(action: string, payload: unknown) {
