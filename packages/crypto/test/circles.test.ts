@@ -231,3 +231,37 @@ test("invites: one size, and only the member they're sealed to finds them", asyn
   assert.deepEqual(await c.findMyInvites(ama, invites, c.newCircleId()), []);
 });
 
+test("a record signature binds the new circle and the new identity key", async () => {
+  const k = await generateEd25519();
+  const ik = (await generateX25519()).publicKey, other = (await generateX25519()).publicKey;
+  const sig = await sign(k, c.recordMessage({ circleId, ik }));
+  assert.ok(await verify(k.publicKey, c.recordMessage({ circleId, ik }), sig));
+  assert.ok(!(await verify(k.publicKey, c.recordMessage({ circleId, ik: other }), sig)));
+  assert.ok(!(await verify(k.publicKey, c.recordMessage({ circleId: c.newCircleId(), ik }), sig)));
+});
+
+test("signed messages: go, round, claim, piece, showed-up and actions verify and bind their fields", async () => {
+  const k = await generateEd25519();
+  const h = ("0x" + "11".repeat(32)) as Hex, h2 = ("0x" + "22".repeat(32)) as Hex;
+  const go = c.goMessage({ circleId, attempt: 0, ok: true, finalHash: h });
+  const sig = await sign(k, go);
+  assert.ok(await verify(k.publicKey, go, sig));
+  assert.ok(!(await verify(k.publicKey, c.goMessage({ circleId, attempt: 0, ok: false, finalHash: h }), sig)));
+  assert.ok(!(await verify(k.publicKey, c.goMessage({ circleId, attempt: 1, ok: true, finalHash: h }), sig)));
+  const a = await c.actionMessage({ circleId, action: "seal", body: te.encode("{}"), time: 1 });
+  const b = await c.actionMessage({ circleId, action: "seal", body: te.encode("{}"), time: 2 });
+  assert.notDeepEqual(a, b);
+  assert.notDeepEqual(c.roundMessage({ circleId, attempt: 0, round: 0, inputHash: h, outputHash: h2 }), c.roundMessage({ circleId, attempt: 0, round: 1, inputHash: h, outputHash: h2 }));
+  const p1 = await c.pieceSigMessage({ circleId, recipient: h, content: te.encode("a"), hint: { kind: "text", text: "x" } });
+  const p2 = await c.pieceSigMessage({ circleId, recipient: h, content: te.encode("a"), hint: { kind: "text", text: "y" } });
+  assert.notDeepEqual(p1, p2);
+  assert.throws(() => c.showedUpMessage({ circleId, ik: h, handle: "x".repeat(256), sealedAt: 1, record: h }), /bad byte/);
+});
+
+test("hat record changes with every committed field", async () => {
+  const base = { circleId, finalHash: "0x" + "11".repeat(32), openingPublic: "0x" + "22".repeat(32), opensAt: 1_800_000_000_000, n: 10 };
+  const r = await c.hatRecord(base);
+  for (const change of [{ finalHash: "0x" + "33".repeat(32) }, { openingPublic: "0x" + "33".repeat(32) }, { opensAt: 1 }, { n: 11 }])
+    assert.notEqual(await c.hatRecord({ ...base, ...change }), r);
+});
+
