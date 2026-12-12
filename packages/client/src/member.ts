@@ -701,6 +701,61 @@ export class Member {
     return this.api.circles.removeOnCall(this.cid, await this.signed("on-call-remove", { handle }));
   }
 
+  // ---------- chip in for a group gift (§4.9.3) ----------
+
+  /**
+   * The host turns on chip in with a maker's pooled offer. The note is sealed twice, under the
+   * circle key for the members and to the maker's own key for the maker, so the hub reads neither.
+   */
+  async startChipIn(p: { maker: string; offerId: number; note: string; goalShannons?: bigint }) {
+    if (!this.s.circleKey) throw new Error("this device has no circle key");
+    const note = te.encode(p.note);
+    if (note.length >= CHIP_IN_NOTE_BYTES) throw new Error(`the note is at most ${CHIP_IN_NOTE_BYTES - 1} bytes`);
+    const sealed = await cc.sealForCircle(hexBytes(this.s.circleKey), this.cid, CHIP_IN_PURPOSE, cc.pad(note, CHIP_IN_NOTE_BYTES));
+    const profile = await this.api.profile(p.maker);
+    const makerNote = await cc.sealChipInNoteTo(profile.x25519PublicKey, note, this.cid);
+    return this.api.circles.chipIn(this.cid, await this.signed("chip-in", {
+      maker: p.maker, offerId: p.offerId, note: toBase64(sealed), makerNote: toBase64(makerNote),
+      ...(p.goalShannons != null ? { goal: p.goalShannons.toString() } : {}),
+    }));
+  }
+
+  /** The circle's chip in, if any, with its note opened. */
+  async chipIn(): Promise<ChipIn | null> {
+    const v = await this.view();
+    if (!v.chipIn) return null;
+    if (!this.s.circleKey) throw new Error("this device has no circle key; open the invite link again");
+    const pool = await this.api.pool(v.chipIn.requestId);
+    if (pool.deliverer.handle !== v.chipIn.maker) throw new VerificationError("the chip in names another maker");
+    let note: string;
+    try {
+      note = td.decode(cc.unpad(await cc.openForCircle(hexBytes(this.s.circleKey), this.cid, CHIP_IN_PURPOSE, fromBase64(pool.text))));
+    } catch {
+      throw new VerificationError("the chip-in note isn't sealed under this circle's key");
+    }
+    return {
+      requestId: pool.id, maker: pool.deliverer.handle, note, state: pool.state, goal: pool.goal, minPledge: pool.minPledge,
+      pledged: pool.pledged, backers: pool.backers, fundingDeadline: pool.fundingDeadline, deliveryDeadline: pool.deliveryDeadline,
+    };
+  }
+
+  /** Chip in: a pledge to the hidden pool, held until the gift is delivered and back by itself if it isn't. */
+  async chipInto(amountShannons: bigint) {
+    const ci = await this.chipIn();
+    if (!ci) throw new Error("this circle has no chip in");
+    if (this.s.role === "honoree") throw new Error("the gift is for you: the others chip in");
+    const r = await new Buyer(this.api, this.store, this.payer).back({ requestId: ci.requestId, amountShannons });
+    await this.payer.pay(r.invoice);
+    return r;
+  }
+
+  /** For someone who chipped in: the gift, as soon as it's delivered. */
+  async chipInGift() {
+    const ci = await this.chipIn();
+    if (!ci) throw new Error("this circle has no chip in");
+    return new Buyer(this.api, this.store, this.payer).open(ci.requestId);
+  }
+
   // ---------- signing ----------
 
   private signed(action: string, payload: unknown) {
