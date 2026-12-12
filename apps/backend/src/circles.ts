@@ -557,6 +557,21 @@ export class CircleService {
     return row.storage_path;
   }
 
+  // ---------- the opening ----------
+
+  /** After opens_at: the opening key's private half r, which every app checks against ρ in the record. */
+  opening(cid: string) {
+    const c = this.circle(cid);
+    if (c.state !== "OPENED") throw new UserError("not open yet", 403);
+    const backups = this.db.prepare(
+      "select w.request_id, p.preimage from waiting w join pledges p on p.request_id = w.request_id where w.circle_id = ? and w.state = 'DELIVERED'",
+    ).all(c.id) as { request_id: number; preimage: Hex }[];
+    return {
+      openingPrivate: c.opening_private_enc ? toHex(this.atRest.open(c.opening_private_enc)) : null, openingPublic: c.opening_public,
+      backups: backups.map((b) => ({ requestId: b.request_id, preimage: b.preimage })),
+    };
+  }
+
   // ---------- helpers ----------
 
   /**
