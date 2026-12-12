@@ -385,3 +385,80 @@ test("a record still pending when sealing would close cancels the circle", async
   for (const p of ps) assert.equal(promiseOf(p).state, "RETURNED");
 });
 
+// ---------- cards, pieces, sealing close, opening ----------
+
+test("the whole loop: cards, pieces, a missed piece keeps that promise only (P1), the opening", async () => {
+  const { c, ps } = await fullCircle(4);
+  await advance(DAY);
+  const { final } = await runDraw(c.cid, ps);
+  const makesFor = pairs(ps, final);
+
+  // Each member seals a card for whoever makes for them.
+  for (const p of ps) {
+    const giver = [...makesFor].find(([, r]) => r === p)![0];
+    const card = await cc.sealCard(giver.draw.publicKey, te.encode(`${p.handle} likes maps`), c.cid);
+    await svc.postCard(c.cid, await signed(p, c.cid, "card", { card: b64(card) }));
+  }
+  const cards = svc.cards(c.cid).cards.map(unb64);
+  for (const p of ps) {
+    const mine = await cc.findMyCard(p.draw, cards, c.cid);
+    assert.equal(td.decode(mine.card), `${makesFor.get(p)!.handle} likes maps`);
+  }
+
+  // Everyone but ps[3] seals; ps[0] replaces theirs.
+  for (const p of ps.slice(0, 3)) await sealFor(p, makesFor.get(p)!, c.cid, `for ${makesFor.get(p)!.handle}`);
+  await sealFor(ps[0], makesFor.get(ps[0])!, c.cid, `for ${makesFor.get(ps[0])!.handle}, take two`);
+  assert.equal(svc.pieces(c.cid).pieces.length, 3);
+  assert.deepEqual(svc.view(c.cid).members.map((m) => m.sealed), [true, true, true, false]);
+  // Recipients see their hint before the opening.
+  const recipient = makesFor.get(ps[1])!;
+  const tags = await cc.findMyTags(recipient.draw, svc.pieces(c.cid).pieces.map((x) => unb64(x.tag)), c.cid);
+  assert.equal(tags.length, 1);
+  assert.deepEqual(tags[0].hint, { kind: "text", text: "from p1" });
+  await assert.rejects(Promise.resolve().then(() => svc.opening(c.cid)), /not open yet/);
+
+  await advance(3 * DAY);
+  assert.equal(circleState(c.cid), "BACKUP");
+  for (const p of ps.slice(0, 3)) assert.equal(promiseOf(p).state, "RETURNED");
+  assert.equal(promiseOf(ps[3]).state, "KEPT");
+  assert.equal((await fiber.getInvoice(ps[3].paymentHash!))!.status, "Paid");
+  await assert.rejects(sealFor(ps[3], makesFor.get(ps[3])!, c.cid, "too late"), /sealing has closed/);
+
+  // Backups close an hour before the opening.
+  await advance(2 * DAY - HOUR);
+  assert.equal(circleState(c.cid), "WAITING");
+  await advance(HOUR);
+  assert.equal(circleState(c.cid), "OPENED");
+  const { openingPrivate, openingPublic } = svc.opening(c.cid);
+  assert.ok(await cc.openingKeyMatches(openingPrivate as Hex, openingPublic as Hex));
+  const opening = { privateKey: openingPrivate as Hex, publicKey: openingPublic as Hex };
+  for (const p of ps.slice(0, 3)) {
+    const r = makesFor.get(p)!;
+    const all = svc.pieces(c.cid).pieces;
+    const [t] = await cc.findMyTags(r.draw, all.map((x) => unb64(x.tag)), c.cid);
+    const body = readFileSync(svc.bodyPath(c.cid, t.bodySha256.slice(2)));
+    const got = await cc.openPiece(r.draw, opening, c.cid, unb64(all[t.index].tag), new Uint8Array(body));
+    assert.equal(td.decode(got.content), p === ps[0] ? `for ${r.handle}, take two` : `for ${r.handle}`);
+  }
+});
+
+test("with the pot rule, a miss goes straight to waiting", async () => {
+  const { c, ps } = await fullCircle(3, { settings: { ...LOOP, miss: "pot" }, opensAt: clock + 5 * DAY });
+  await advance(DAY);
+  await runDraw(c.cid, ps);
+  await advance(3 * DAY);
+  assert.equal(circleState(c.cid), "WAITING");
+  for (const p of ps) assert.equal(promiseOf(p).state, "KEPT");
+});
+
+test("pieces must be padded: tag size and body bucket are checked", async () => {
+  const { c, ps } = await fullCircle(3);
+  await advance(DAY);
+  await runDraw(c.cid, ps);
+  await assert.rejects(svc.postPiece(c.cid, await signed(ps[0], c.cid, "piece", { tag: b64(new Uint8Array(100)), body: b64(new Uint8Array(16 * 1024)) })), /tag is/);
+  await assert.rejects(svc.postPiece(c.cid, await signed(ps[0], c.cid, "piece", { tag: b64(new Uint8Array(cc.TAG_BYTES)), body: b64(new Uint8Array(1000)) })), /bucket/);
+  const stranger = await person("stranger");
+  stranger.id = ps[0].id;
+  await assert.rejects(svc.postPiece(c.cid, await signed(stranger, c.cid, "piece", { tag: "", body: "" })), /signature/);
+});
+
