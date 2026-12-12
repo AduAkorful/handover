@@ -90,3 +90,323 @@ function secretBox(m: Member, v: CircleView) {
   return out;
 }
 
+// ---------- the extras (rebuilt when the stage changes) ----------
+
+export async function moreCard(m: Member, v: CircleView, o: Opts): Promise<HTMLElement | null> {
+  const you = me(m, v);
+  if (!you) return null;
+  const IN = you.state === "IN" || you.state === "PENDING";
+  const boxes = (await Promise.all([
+    promiseBox(v),
+    v.state === "BACKUP" && IN ? backupsBox(m, v, o) : null,
+    v.settings.who === "one" && IN ? chipInBox(m, v, o) : null,
+    v.settings.who === "loop" && m.role === "member" && IN && ["OPEN", "DRAWING", "MAKING"].includes(v.state) ? commissionBox(m, v, o) : null,
+    isHost(m, v) && v.settings.miss === "backup" && ["OPEN", "DRAWING", "MAKING", "BACKUP"].includes(v.state) ? onCallBox(m) : null,
+    v.state === "OPENED" && m.circleKey ? shelfBox(m, o) : null,
+    v.state === "OPENED" ? notesBox(m) : null,
+    v.state === "OPENED" && isHost(m, v) && v.settings.miss === "pot" ? potBox(m, o) : null,
+    v.state === "OPENED" && isHost(m, v) ? runAgainBox(m, v) : null,
+    v.settings.who === "loop" && m.circleKey && v.state !== "CANCELLED" && IN ? lettersBox(m, v, o) : null,
+    v.settings.who === "loop" && m.circleKey && v.state !== "CANCELLED" && IN ? birthdayBox(m) : null,
+    v.state === "OPEN" && IN ? leaveBox(m, v, o) : null,
+  ])).filter((x): x is HTMLElement => !!x);
+  if (!boxes.length) return null;
+  const folds = boxes.filter((x) => x.classList.contains("fold"));
+  if (o.lettersFor) for (const f of folds) if (f.querySelector("summary")?.textContent === "Letters for someone here") (f as HTMLDetailsElement).open = true;
+  return h("div", { class: "card pad extras" }, ...boxes.filter((x) => !folds.includes(x)), folds.length ? h("div", { class: "folds" }, ...folds) : null);
+}
+
+const box = (title: string, ...kids: (Node | string | null)[]) => h("section", { class: "box" }, h("h3", null, title), ...kids);
+/** Something you can do but don't have to: one line until you open it. */
+const fold = (ic: string, title: string, ...kids: (Node | string | null)[]) => h("details", { class: "fold" }, h("summary", null, icon(ic), h("span", null, title)), h("div", { class: "stack" }, ...kids));
+const p = (...t: (Node | string | null)[]) => h("p", { class: "small muted", style: "margin:0" }, ...t);
+
+function promiseBox(v: CircleView) {
+  const pr = v.promise;
+  if (!pr || BigInt(pr.amount) === 0n) return null;
+  const words: Record<string, string> = {
+    CREATED: "Not set aside yet.", AWAITING_PAYMENT: "Waiting for you to set it aside.", ABANDONED: "Not set aside. It can be set aside again until sign-ups close.",
+    HELD: "Set aside. It comes back by itself when sealing closes, if yours is sealed.", RETURNING: "Coming back to you now.", RETURNED: "Back with you.",
+    KEEPING: "Sealing closed before yours was sealed, so it's being kept.", KEPT: v.settings.miss === "pot" ? "Kept for the group pot." : "Kept to pay a backup maker.",
+    PAYING_ON: v.settings.miss === "pot" ? "Going to the group pot." : "Paying a backup maker.", PAID_ON: v.settings.miss === "pot" ? "Went to the group pot." : "Paid a backup maker.",
+  };
+  return box("Your promise", h("div", { class: "row" }, h("span", { class: "amt" }, ckb(pr.amount)), h("span", { class: "muted" }, words[pr.state] ?? pr.state)));
+}
+
+async function backupsBox(m: Member, v: CircleView, o: Opts) {
+  const you = me(m, v)!;
+  if (!you.sealed && !isHost(m, v)) return null;
+  let cards;
+  try { cards = await m.backupCards(); } catch (e) { return box("A piece is missing", p(message(e))); }
+  if (!cards.length) return null;
+  cards = cards.filter((c) => c.open);
+  if (!cards.length) return box("A piece is missing", p("Someone's already on it. It opens with everything else."));
+  const err = h("p", { class: "err", role: "alert" });
+  return box(`${plural(cards.length, "piece")} missing. Step in?`,
+    p(`Someone's person didn't get a ${pieceWord(v)}. Make one and it opens with everything else. You won't learn who it's for.`),
+    ...cards.map((c) => h("div", { class: "rc" },
+      h("b", null, c.unpaid ? "Made for nothing, as a kindness" : `Pays ${ckb(c.amount)} on delivery`),
+      v.settings.ask === "card" ? h("div", { class: "body" }, c.card?.trim() || "Their card is blank.") : v.settings.prompt ? h("div", { class: "body" }, v.settings.prompt) : null,
+      c.unpaid
+        ? volunteerToggle(m, v, c.id, o)
+        : action("Make it", async () => {
+          const maker = await myMaker(true, m.handle);
+          const t = await m.takeBackup(maker, c.id);
+          rememberBackup(t.requestId, v.name, v.settings.ask === "card" ? { card: c.card } : { prompt: v.settings.prompt });
+          toast("It's yours. Deliver it from Makers.");
+          location.hash = "#/makers";
+        }, { errEl: err }))),
+    err);
+}
+
+function volunteerToggle(m: Member, v: CircleView, waitingId: number, o: Opts) {
+  const d = h("details", null, h("summary", { class: "btn sm" }, "Make one"));
+  d.addEventListener("toggle", () => {
+    if ((d as HTMLDetailsElement).open && d.childElementCount === 1) d.append(sealForm(`${m.cid}/v${waitingId}`, v, { seal: (piece) => m.volunteer(waitingId, piece), hint: false, done: o.again }));
+  });
+  return d;
+}
+
+async function chipInBox(m: Member, v: CircleView, o: Opts) {
+  const err = h("p", { class: "err", role: "alert" });
+  if (v.chipIn && m.role === "honoree") {
+    // They don't hold the writers' key, so they can't read the note or the maker's name in it.
+    if (["GOAL_MISSED", "ABANDONED"].includes(v.chipIn.state) || v.state === "OPENED") return null;
+    return box("A gift from everyone", p(v.chipIn.state === "DELIVERED" ? "It's made. It opens for you with your letters." : "People are chipping in for something made for you. It opens with your letters."));
+  }
+  if (v.chipIn) {
+    let ci;
+    try { ci = await m.chipIn(); } catch (e) { return box("Chip in for a gift", p(message(e))); }
+    if (!ci) return null;
+    const goal = BigInt(ci.goal), got = BigInt(ci.pledged);
+    const pct = goal > 0n ? Number((got * 100n) / goal) : 0;
+    const words: Record<string, string> = {
+      COLLECTING: `Open until ${dayTime(ci.fundingDeadline)}.`, FUNDED: `Funded. ${ci.maker} is making it, due ${dayTime(ci.deliveryDeadline)}.`,
+      DELIVERED: `Made and paid for. It opens for ${honoreeOf(v)} with the letters.`,
+      GOAL_MISSED: "It didn't reach its goal. Every pledge came back by itself.", ABANDONED: "It wasn't made in time. Every pledge came back by itself.",
+    };
+    const amount = h("input", { class: "in", inputmode: "decimal", placeholder: `At least ${ckb(ci.minPledge)}` }) as HTMLInputElement;
+    const bar = h("i", { style: `width:${Math.min(100, pct)}%` }), said = p(`${ckb(got)} of ${ckb(goal)} from ${plural(ci.backers, "person")}. ${words[ci.state] ?? ""}`);
+    if (ci.state === "COLLECTING") o.live(async () => {
+      const c = await m.chipIn();
+      if (!c) return;
+      bar.style.width = `${goal > 0n ? Math.min(100, Number((BigInt(c.pledged) * 100n) / goal)) : 0}%`;
+      said.textContent = `${ckb(c.pledged)} of ${ckb(goal)} from ${plural(c.backers, "person")}. ${words[c.state] ?? ""}`;
+    });
+    return box(`Chip in for ${honoreeOf(v)}'s gift`,
+      h("div", { class: "rc" }, h("b", null, `Made by ${ci.maker}`), h("div", { class: "body" }, ci.note)),
+      h("div", { class: "meter", role: "progressbar", "aria-valuenow": String(pct), "aria-valuemin": "0", "aria-valuemax": "100" }, bar),
+      said,
+      ci.state === "COLLECTING" ? h("div", { class: "row" }, field("Amount in CKB", amount),
+        action("Chip in", async () => {
+          await m.chipInto(parseCkb(amount.value));
+          toast("You chipped in. It comes back by itself if the gift isn't made."); await o.again();
+        }, { errEl: err })) : null,
+      ci.state === "DELIVERED" && (await store.get(KEYS.request(ci.requestId))) ? seeGift(m, o) : null,
+      err);
+  }
+  if (!isHost(m, v) || !["OPEN", "DRAWING", "MAKING"].includes(v.state) || v.opensAt - now() > CHIP_IN_SPAN) return null;
+  const handle = h("input", { class: "in", placeholder: "Their maker name, e.g. lumen_studio" }) as HTMLInputElement;
+  const offers = h("div", { style: "display:grid;gap:10px" });
+  const note = h("textarea", { class: "in", style: "min-height:90px", placeholder: `What the maker should make for ${honoreeOf(v)}` }) as HTMLTextAreaElement;
+  let picked: number | null = null;
+  return box(`Chip in for a gift for ${honoreeOf(v)}`,
+    p("Pick a maker's group offer. Everyone can chip in; the maker is paid only when the gift is delivered, and it opens with the letters. If it isn't made, every pledge comes back by itself."),
+    h("div", { class: "row" }, field("Maker", handle), action("Find their offers", async () => {
+      const prof = await api.profile(toHandle(handle.value).replace(/^@/, ""));
+      const group = prof.offers.filter((x) => x.pooled);
+      if (!group.length) throw new Error(`${prof.handle} has no offer for a group to chip in on.`);
+      offers.replaceChildren(...group.map((x) => h("label", { class: "row" },
+        h("input", { type: "radio", name: "ci", onchange: () => { picked = x.id; } }),
+        h("span", null, h("b", null, x.title), ` · goal ${ckb(x.goal ?? "0")}, from ${ckb(x.price)} each`))));
+    }, { class: "alt sm", errEl: err })),
+    offers, field("A note for the maker", note, "Sealed for the maker and the circle. We can't read it."),
+    err,
+    action("Start the chip in", async () => {
+      if (picked == null) throw new Error("Pick one of their offers.");
+      await m.startChipIn({ maker: toHandle(handle.value), offerId: picked, note: note.value.trim() });
+      toast("Chip in started."); await o.again();
+    }, { errEl: err }));
+}
+
+/** The people who paid for the gift can look at it as soon as it's made. */
+function seeGift(m: Member, o: Opts) {
+  const out = h("div", null), err = h("p", { class: "err", role: "alert" });
+  return h("div", { class: "stack" },
+    action("See what you chipped in for", async () => {
+      const g = unpack((await m.chipInGift()).data);
+      out.replaceChildren(h("div", { class: "piece" }, pieceBody({ name: g.name, type: g.mime, content: g.data }, o.clean)));
+    }, { class: "alt", errEl: err }), err, out);
+}
+
+async function commissionBox(m: Member, v: CircleView, o: Opts) {
+  const err = h("p", { class: "err", role: "alert" });
+  const mine = await Promise.all(m.commissions.map(async (id) => ({ id, r: await api.request(id).catch(() => null) })));
+  const list = mine.map(({ id, r }) => h("div", { class: "li" },
+    h("span", { class: "grow" }, r ? `${r.deliverer.handle}: ${r.state === "DELIVERED" || r.state === "RELEASED" ? "made" : r.state === "ABANDONED" ? "not made in time, your payment came back" : "being made"}` : `Request ${id}`),
+    r && (r.state === "DELIVERED" || r.state === "RELEASED") && v.state === "MAKING"
+      ? action("Seal it for your person", async () => {
+        const opened = await new Buyer(api, store, payer()).open(id);
+        const w = unpack(opened.data);
+        await m.seal({ content: w.data, name: w.name, type: w.mime });
+        toast("Sealed."); await o.again();
+      }, { class: "sm", errEl: err }) : null));
+  if (me(m, v)?.sealed && !mine.length) return null;
+  const handle = h("input", { class: "in", placeholder: "Their maker name" }) as HTMLInputElement;
+  const offers = h("div", { style: "display:grid;gap:10px" });
+  const text = h("textarea", { class: "in", style: "min-height:90px", placeholder: "What to make. Paste the card in if there is one." }) as HTMLTextAreaElement;
+  let picked: number | null = null;
+  return fold("brush", `Ask a maker to make your ${pieceWord(v)}`,
+    p("Paid on delivery. The maker reads what you write here, but never learns the circle or who it's for. It must be due at least 12 hours before sealing closes."),
+    ...list,
+    me(m, v)?.sealed ? null : h("details", null, h("summary", { class: "btn plain sm" }, "Find a maker"),
+      h("div", { style: "display:grid;gap:12px;margin-top:12px" },
+        h("div", { class: "row" }, field("Maker", handle), action("Find their offers", async () => {
+          const prof = await api.profile(toHandle(handle.value));
+          const solo = prof.offers.filter((x) => !x.pooled);
+          if (!solo.length) throw new Error(`${prof.handle} has no offer for one person.`);
+          offers.replaceChildren(...solo.map((x) => h("label", { class: "row" },
+            h("input", { type: "radio", name: "cm", onchange: () => { picked = x.id; } }),
+            h("span", null, h("b", null, x.title), ` · ${ckb(x.price)}, within ${Math.round(x.delivery_window / 3600)} h`))));
+        }, { class: "alt sm", errEl: err })),
+        offers, text, err,
+        action("Ask and pay on delivery", async () => {
+          if (picked == null) throw new Error("Pick one of their offers.");
+          if (!text.value.trim()) throw new Error("Say what to make.");
+          await m.commission({ handle: toHandle(handle.value), offerId: picked, text: text.value.trim() });
+          toast("Asked. You're only charged when it's delivered."); await o.again();
+        }, { errEl: err }))));
+}
+
+const ONCALL = (cid: string) => `handover.oncall.${cid}`;
+function onCallBox(m: Member) {
+  const list: string[] = JSON.parse(localStorage.getItem(ONCALL(m.cid)) ?? "[]");
+  const save = (l: string[]) => localStorage.setItem(ONCALL(m.cid), JSON.stringify(l));
+  const err = h("p", { class: "err", role: "alert" });
+  const handle = h("input", { class: "in", placeholder: "Their maker name" }) as HTMLInputElement;
+  const ul = h("div", null);
+  const draw = () => ul.replaceChildren(...list.map((x) => h("div", { class: "li" }, avatar(x, true), h("span", { class: "grow" }, x),
+    action("Remove", async () => { await m.removeOnCall(x); list.splice(list.indexOf(x), 1); save(list); draw(); }, { class: "plain sm", errEl: err }))));
+  draw();
+  return fold("ring", "Backup makers on call",
+    p("If a piece is missing, makers you trust can step in too. They're paid from the missed promise, on delivery."),
+    ul,
+    h("div", { class: "row" }, field("Maker", handle), action("Add", async () => {
+      const x = toHandle(handle.value);
+      await m.addOnCall(x);
+      if (!list.includes(x)) list.push(x);
+      save(list); draw(); handle.value = ""; toast(`${x} is on call.`);
+    }, { class: "alt sm", errEl: err })),
+    err);
+}
+
+async function shelfBox(m: Member, o: Opts) {
+  let items;
+  try { items = await m.shelf(); } catch (e) { return box("The shelf", p(message(e))); }
+  const err = h("p", { class: "err", role: "alert" });
+  return box("The shelf",
+    p(items.length ? "What people chose to share with the circle." : "Nothing here yet. Put something you got on the shelf to share it with the circle."),
+    ...items.map((it) => h("div", { class: "piece" },
+      h("div", { class: "from" }, it.from?.handle ? avatar(it.from.handle, true) : icon("gift"), it.from?.handle ? `Made by ${it.from.handle}` : "From the circle", it.name ? h("span", { class: "muted" }, ` · ${it.name}`) : null),
+      pieceBody({ name: it.name, type: it.type ?? "application/octet-stream", content: it.content }, o.clean),
+      it.mine ? action("Take it down", async () => { await m.removeFromShelf(it.id); await o.again(); }, { class: "plain sm", errEl: err }) : null)),
+    err);
+}
+
+async function notesBox(m: Member) {
+  let notes: string[];
+  try { notes = await m.thanks(); } catch (e) { return box("Thank-you notes", p(message(e))); }
+  return box("Thank-you notes for you",
+    notes.length ? null : p("None yet. They show up here, sealed so only you can read them."),
+    ...notes.map((n) => h("blockquote", { class: "quote", style: "margin:0;white-space:pre-wrap" }, n)));
+}
+
+async function potBox(m: Member, o: Opts) {
+  const pot = await api.circles.potView(m.cid).catch(() => null);
+  if (!pot || (pot.amount === "0" && !pot.payout)) return null;
+  const err = h("p", { class: "err", role: "alert" });
+  return box("The group pot",
+    p(`${plural(pot.kept, "promise")} kept: ${ckb(pot.amount)}.`),
+    pot.payout ? p(pot.payout.state === "PAID" ? `${ckb(pot.payout.amount)} paid to you.` : `Paying ${ckb(pot.payout.amount)} to you.`)
+      : action("Collect the pot", async () => { await m.claimPot(); toast("On its way to you."); await o.again(); }, { errEl: err }),
+    err);
+}
+
+function runAgainBox(m: Member, v: CircleView) {
+  const err = h("p", { class: "err", role: "alert" });
+  const t0 = now();
+  const gapSeal = v.sealBy - v.joinBy, gapOpen = v.opensAt - v.sealBy;
+  const joinBy = Math.max(t0 + DAY, v.joinBy + Math.ceil((t0 - v.joinBy) / (7 * DAY)) * 7 * DAY);
+  return box("Run it again",
+    p(`Same kind of circle and settings, with new dates: sign-ups close ${dayTime(joinBy)}, sealing ${dayTime(joinBy + gapSeal)}, opens ${dayTime(joinBy + gapSeal + gapOpen)}. Nobody is carried over; everyone here gets an invite.`),
+    err,
+    action("Run it again", async () => {
+      const next = await m.runAgain({ handle: m.handle, joinBy, sealBy: joinBy + gapSeal, opensAt: joinBy + gapSeal + gapOpen, card: m.card });
+      adopt(next.member);
+      rememberInvite(next.member.cid, { code: next.code, circleKey: next.circleKey, honoreeCode: next.honoreeCode ?? null });
+      location.hash = `#/new/invite/${next.member.cid}`;
+    }, { errEl: err }));
+}
+
+function lettersBox(m: Member, v: CircleView, o: Opts) {
+  const others = inCircle(v).filter((x) => x.role === "member" && x.id !== m.memberId);
+  if (others.length < 2) return null;
+  const err = h("p", { class: "err", role: "alert" });
+  const pick = h("select", { class: "in" }, others.map((x) => h("option", { value: x.handle, selected: x.handle === o.lettersFor }, x.handle))) as HTMLSelectElement;
+  const prompt = h("textarea", { class: "in", style: "min-height:80px" }, "") as HTMLTextAreaElement;
+  prompt.value = "A memory, a thank-you, or a wish for the year ahead.";
+  const opens = h("input", { class: "in", type: "date" }) as HTMLInputElement;
+  const d = new Date(now() + 7 * DAY);
+  opens.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const det = h("details", { open: !!o.lettersFor }, h("summary", { class: "btn plain sm" }, "Start letters for someone"),
+    h("div", { style: "display:grid;gap:12px;margin-top:12px" },
+      p("Everyone else here gets an invite. They don't see it, and can't tell who's writing until it opens."),
+      field("Who for", pick), field("What to write", prompt), field("Opens on", opens, "At 9 am that day. Writing closes an hour before."),
+      err,
+      action("Start letters", async () => {
+        const open = new Date(`${opens.value}T09:00`).getTime();
+        if (!(open > now() + 3 * HOUR)) throw new Error("Pick a day after today.");
+        const made = await m.startLetters({
+          for: pick.value, name: `Letters for ${pick.value}`, prompt: prompt.value.trim(), handle: m.handle,
+          joinBy: Math.min(open - 2 * HOUR, now() + 2 * DAY), sealBy: open - HOUR, opensAt: open,
+        });
+        adopt(made.member);
+        rememberInvite(made.member.cid, { code: made.code, circleKey: made.circleKey, honoreeCode: null });
+        toast(`Letters for ${pick.value} started.`);
+        location.hash = `#/circle/${made.member.cid}`;
+      }, { errEl: err })));
+  return fold("gift", "Letters for someone here", p("For a birthday, a farewell, or just because."), det);
+}
+
+function birthdayBox(m: Member) {
+  const err = h("p", { class: "err", role: "alert" });
+  const inp = h("input", { class: "in", type: "date" }) as HTMLInputElement;
+  return fold("gift", "Your birthday",
+    p("Share the day (not the year) with this circle, so they can start letters for you. Only people in the circle can read it."),
+    h("div", { class: "row" }, field("Birthday", inp),
+      action("Share", async () => {
+        if (!inp.value) throw new Error("Pick the day.");
+        const [, mo, da] = inp.value.split("-").map(Number);
+        await m.setBirthday({ day: da, month: mo });
+        toast("Birthday shared with the circle.");
+      }, { class: "alt sm", errEl: err }),
+      action("Take it down", async () => { await m.setBirthday(null); toast("Taken down."); }, { class: "plain sm", errEl: err })),
+    err);
+}
+
+function leaveBox(m: Member, v: CircleView, o: Opts) {
+  const promised = BigInt(v.promiseAmount) > 0n;
+  const err = h("p", { class: "err", role: "alert" });
+  if (isHost(m, v))
+    return fold("back", "Cancel the circle", p(`Before sign-ups close you can call it off.${promised ? " Every promise comes back by itself." : ""}`), err,
+      action("Cancel the circle", async () => {
+        if (!confirm(`Cancel ${v.name}? ${promised ? "Everyone's promise comes back, and it" : "It"} can't be started again.`)) return;
+        await m.cancel(); toast("Cancelled."); await o.again();
+      }, { class: "plain sm", errEl: err }));
+  return fold("back", "Leave", p(`You can leave until sign-ups close.${v.promise && BigInt(v.promise.amount) > 0n ? " Your promise comes back by itself." : ""}`), err,
+    action("Leave this circle", async () => {
+      if (!confirm(`Leave ${v.name}?`)) return;
+      await m.leave(); toast("You left."); await o.again();
+    }, { class: "plain sm", errEl: err }));
+}
+
