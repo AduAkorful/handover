@@ -252,6 +252,111 @@ export class CircleService {
     this.chain = opts.chain ?? null;
   }
 
+  // ---------- create and join ----------
+
+  /** The host starts a circle and becomes its first member. */
+  async create(s: Signed) {
+    const p = parse(s.payload);
+    const host = this.checkNewMember(p.host);
+    await this.checkSigned(s, p.cid, "create", host.ivk);
+    if (!CID.test(p.cid ?? "")) throw new UserError("cid must be 16 bytes of hex");
+    if (this.db.prepare("select 1 from circles where cid = ?").get(p.cid)) throw new UserError("a circle with this cid exists", 409);
+    const name = String(p.name ?? "").trim();
+    if (!name || name.length > MAX_NAME) throw new UserError(`name is required, at most ${MAX_NAME} characters`);
+    if (!TEMPLATES.includes(p.template)) throw new UserError(`template must be one of ${TEMPLATES.join(", ")}`);
+    const settings = checkSettings(p.settings);
+    const promise = amountOf(p.promiseAmount);
+    const now = this.now();
+    const { joinBy, sealBy, opensAt } = { joinBy: Number(p.joinBy), sealBy: Number(p.sealBy), opensAt: Number(p.opensAt) };
+    this.checkDates(settings, promise, now, joinBy, sealBy, opensAt);
+    if (promise > 0n && settings.miss === "none") throw new UserError("with a promise, a missed piece goes to a backup maker or the pot");
+    if (settings.record && promise === 0n) throw new UserError("a record lowers the promise; this circle has none");
+    let after: number | null = null;
+    if (p.after != null) {
+      const parent = this.db.prepare("select id from circles where cid = ?").get(String(p.after).toLowerCase()) as { id: number } | undefined;
+      if (!parent) throw new UserError("the circle this one comes after isn't on this hub", 404);
+      after = parent.id;
+    }
+    if (settings.who === "one" && !HANDLE.test(p.honoree?.handle ?? "")) throw new UserError("a letters circle needs the honoree's handle");
+    if (settings.who === "one" && p.honoree.handle === host.handle) throw new UserError("the honoree can't be the host");
+    const honoreeCode = settings.who === "one" ? randomBytes(9).toString("base64url") : null;
+    const code = randomBytes(9).toString("base64url");
+
+    const { circleId, memberId } = tx(this.db, () => {
+      const r = this.db.prepare(
+        `insert into circles (cid, code, name, template, settings, promise_amount, join_by, seal_by, opens_at, state, after_circle_id, created_at)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?, ?)`,
+      ).run(p.cid, code, name, p.template, JSON.stringify({ ...settings, honoree: p.honoree?.handle, honoreeCode }), promise.toString(), joinBy, sealBy, opensAt, after, now);
+      const circleId = Number(r.lastInsertRowid);
+      recordCreated(this.db, "circle", circleId, "OPEN", "api", { template: p.template });
+      const memberId = this.insertMember(circleId, "member", host, now);
+      this.db.prepare("update circles set host_member_id = ? where id = ?").run(memberId, circleId);
+      return { circleId, memberId };
+    });
+    const inv = await this.promiseFor(circleId, memberId, promise, sealBy, now);
+    return { cid: p.cid as Hex, code, honoreeCode, memberId, ...inv };
+  }
+
+  /** Someone with the invite link joins. The honoree of a letters circle joins with the honoree code. */
+  async join(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const p = parse(s.payload);
+    const m = this.checkNewMember(p);
+    await this.checkSigned(s, c.cid, "join", m.ivk);
+    const settings = this.settingsOf(c);
+    const honoree = p.role === "honoree";
+    if (honoree) {
+      if (settings.who !== "one" || p.honoreeCode !== settings.honoreeCode) throw new UserError("not the honoree code for this circle", 403);
+      if (m.handle !== settings.honoree) throw new UserError(`the honoree's handle is ${settings.honoree}`);
+    } else if (settings.who === "one" && m.handle === settings.honoree) {
+      throw new UserError("that handle is kept for the person this circle is for", 409);
+    }
+    // A record lowers the promise (§4.10.6): the statements are checked before anything is written.
+    const record = !honoree && settings.record && p.record != null ? await this.checkRecord(c, m.ik, p.record) : null;
+    const share = record && record.olds.length >= settings.record!.min ? (settings.record!.share === "half" ? HALF_SHARE : 0) : FULL_SHARE;
+    const now = this.now();
+    const memberId = tx(this.db, () => {
+      const cur = this.circle(cid);
+      if (cur.state !== "OPEN" || now >= cur.join_by) throw new UserError("sign-ups for this circle have closed", 409);
+      const live = this.db.prepare("select count(*) n from members where circle_id = ? and state in ('PENDING', 'IN')").get(c.id) as { n: number };
+      if (live.n >= MAX_MEMBERS) throw new UserError(`a circle has at most ${MAX_MEMBERS} people`, 409);
+      const id = this.insertMember(c.id, honoree ? "honoree" : "member", m, now);
+      if (record) {
+        this.db.prepare("update members set record_count = ?, share_bps = ? where id = ?").run(record.olds.length, share, id);
+        for (const old of record.olds) {
+          if (this.db.prepare("select 1 from record_uses where circle_id = ? and old_member_id = ?").get(c.id, old))
+            throw new UserError("part of that record was already used to join this circle", 409);
+          this.db.prepare("insert into record_uses (circle_id, old_member_id, member_id) values (?, ?, ?)").run(c.id, old, id);
+        }
+      }
+      return id;
+    });
+    // The honoree makes nothing, so puts down no promise.
+    const inv = await this.promiseFor(c.id, memberId, honoree ? 0n : shareOf(BigInt(c.promise_amount), share), c.seal_by, now);
+    return { memberId, recordCount: record?.olds.length ?? 0, share: share / FULL_SHARE, ...inv };
+  }
+
+  /** A member leaves before sign-ups close; their promise comes back. */
+  async leave(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "leave");
+    tx(this.db, () => {
+      const cur = this.circle(cid);
+      if (cur.state !== "OPEN") throw new UserError("you can leave only before sign-ups close", 409);
+      if (m.id === cur.host_member_id) throw new UserError("the host can't leave; cancel the circle instead", 409);
+      this.dropMember(m.id, "LEFT", "member_left", this.now());
+    });
+    return { ok: true };
+  }
+
+  /** The host cancels before the draw. Every promise comes back. */
+  cancel(cid: string, s: Signed) {
+    return this.hostAction(cid, s, "cancel", (c) => {
+      if (c.state !== "OPEN") throw new UserError("a circle can be cancelled only before sign-ups close", 409);
+      this.cancelFrom(c, "host_cancelled");
+    });
+  }
+
   // ---------- helpers ----------
 
   /**
