@@ -24,9 +24,8 @@ browser.
    | mika | http://mika.localhost:8500 |
    | juno | http://juno.localhost:8500 |
 
-4. Keep promises at **20 CKB or less**. On the test nodes the hub hasn't routed more than
-   about 36 CKB to the deliverer node, so a 50 CKB backup payout can fail (see
-   `apps/web/README.md`, Known gaps).
+4. Keep every promise well under what the hub's channel to the maker holds (about 460 CKB on
+   the test nodes), since backup payouts come out of it.
 
 The yellow bar at the top is for testing only. On a circle page it has a button that moves
 the circles' clock to the next stage ("Skip ahead: …"). Only the circles' clock moves;
