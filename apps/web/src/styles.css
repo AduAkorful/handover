@@ -344,6 +344,11 @@ textarea.in { min-height: 130px; resize: vertical; line-height: 1.5; }
 summary::-webkit-details-marker { display: none; }
 .srow > h3 { font-family: var(--body); font-weight: 700; font-size: 16px; letter-spacing: 0; }
 
+/* money */
+.mgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+.big { font: 400 clamp(44px, 7vw, 72px)/1 var(--display); letter-spacing: -.01em; white-space: nowrap; }
+.big small { font: 600 18px var(--body); letter-spacing: 0; color: var(--muted); margin-left: 8px; }
+
 /* sheet (dialog) and toast */
 .scrim { position: fixed; inset: 0; z-index: 80; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
 .dialog { width: min(560px, 100%); max-height: 90vh; overflow: auto; padding: 26px; display: grid; gap: 14px; }
