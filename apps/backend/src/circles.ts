@@ -779,6 +779,34 @@ export class CircleService {
   }
 
 
+  // ---------- a new promise link ----------
+
+  /** A member whose promise link lapsed (or whose payment came back) before sign-ups close gets a new one. */
+  async renewPromise(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "promise");
+    const now = this.now();
+    if (c.state !== "OPEN" || now >= c.join_by) throw new UserError("sign-ups for this circle have closed", 409);
+    if (m.state !== "PENDING") throw new UserError("you're already in", 409);
+    const last = this.latestPromise(m.id);
+    if (last && !["ABANDONED", "RETURNED"].includes(last.state)) throw new UserError("your promise link is still live", 409);
+    return this.promiseFor(c.id, m.id, shareOf(BigInt(c.promise_amount), m.share_bps), c.seal_by, now);
+  }
+
+  /** What only this member should see: their promise and whether they're waiting for a backup. */
+  async mine(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "mine");
+    const w = this.db.prepare("select * from waiting where member_id = ?").get(m.id) as WaitingRow | undefined;
+    return {
+      memberId: m.id, state: m.state, promise: this.view(cid, m.id).promise,
+      waiting: w ? {
+        id: w.id, state: w.state, requestId: w.request_id, backupKey: w.backup_key, payout: this.circlePayout(w.id),
+        amount: this.noticeAmount(w).toString(), unpaid: w.promise_id == null,
+      } : null,
+    };
+  }
+
   // ---------- helpers ----------
 
   /**
