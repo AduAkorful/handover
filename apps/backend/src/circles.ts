@@ -1069,6 +1069,43 @@ export class CircleService {
     }));
   }
 
+  // ---------- chip in for a group gift (§4.9.3) ----------
+
+  /**
+   * The host turns on chip in: a hidden pool on a maker's pooled offer, with a note sealed under
+   * the circle key. Funding closes when sealing closes; the gift is due an hour before the opening.
+   */
+  async startChipIn(cid: string, s: Signed) {
+    if (!this.requests) throw new UserError("chip in isn't available on this hub", 501);
+    let out: { requestId: number } | null = null;
+    await this.hostAction(cid, s, "chip-in", (c) => {
+      const p = parse(s.payload);
+      if (this.settingsOf(c).who !== "one") throw new UserError("chip in is for letters circles", 409);
+      if (!["OPEN", "DRAWING", "MAKING"].includes(c.state)) throw new UserError("chip in must start before sealing closes", 409);
+      if (this.db.prepare("select 1 from requests where circle_id = ? and state not in ('GOAL_MISSED', 'RELEASED', 'ABANDONED')").get(c.id))
+        throw new UserError("this circle already has a chip in", 409);
+      const d = this.db.prepare("select id from deliverers where handle = ?").get(String(p.maker ?? "")) as { id: number } | undefined;
+      if (!d) throw new UserError("maker not found", 404);
+      const offer = this.db.prepare("select deliverer_id from offers where id = ? and active = 1").get(Number(p.offerId)) as { deliverer_id: number } | undefined;
+      if (!offer || offer.deliverer_id !== d.id) throw new UserError("that maker has no such offer", 404);
+      const r = this.requests!.createCirclePool({
+        circleId: c.id, offerId: Number(p.offerId), note: String(p.note ?? ""), makerNote: String(p.makerNote ?? ""), goal: p.goal == null ? undefined : String(p.goal),
+        fundingDeadline: c.seal_by, dueBy: c.opens_at - HOUR,
+      }, this.now());
+      noteCircle(this.db, c.id, c.state, "api", { chipIn: r.requestId });
+      out = { requestId: r.requestId };
+    });
+    return out!;
+  }
+
+  /** The circle's live chip in, if any: the pool's id and its maker. Amounts are on the pool itself. */
+  private chipInView(c: CircleRow) {
+    const r = this.db.prepare(
+      "select r.id, r.state, d.handle from requests r join deliverers d on d.id = r.deliverer_id where r.circle_id = ? order by r.id desc limit 1",
+    ).get(c.id) as { id: number; state: string; handle: string } | undefined;
+    return r ? { requestId: r.id, maker: r.handle, state: r.state } : null;
+  }
+
   // ---------- helpers ----------
 
   /**
