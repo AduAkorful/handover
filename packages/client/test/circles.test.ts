@@ -274,3 +274,119 @@ test("a device refuses a draw where the hub swapped the shufflers", async () => 
   await assert.rejects(ms[1].tick(), (e) => e instanceof VerificationError && /other shufflers/.test(e.message));
 });
 
+// ---------- chip in (§4.9.3) ----------
+
+const CKB = 1_0000_0000n;
+const LETTERS = { who: "one", ask: "host", prompt: "A memory with Dami", seal: ["write"], miss: "none", names: "reveal" } as const;
+
+/** A letters circle for dami whose opening leaves a maker room for a one-day gift after sealing closes. */
+async function lettersWithMaker() {
+  const { member: host, code, circleKey, honoreeCode } = await Member.create(createApi(base), new MemoryStore(), wallet(), {
+    name: "Letters for Dami", template: "letters", settings: LETTERS, promiseShannons: 0n,
+    joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 4 * DAY, handle: "host", honoree: "dami",
+  }, opts());
+  const ana = await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle: "ana" }, opts());
+  const dami = await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle: "dami", honoreeCode: honoreeCode! }, opts());
+  const maker = await Deliverer.create(createApi(base), new MemoryStore(), fiberNodeInvoicer(fiber), { handle: "lina", displayName: "Lina" }, { currency: "Fibt" });
+  const offer = await maker.createOffer({ title: "A small illustration", priceShannons: 2n * CKB, deliveryWindowSec: DAY / 1000, goalShannons: 8n * CKB });
+  await hub();
+  return { host, ana, dami, maker, offerId: offer.id };
+}
+
+test("chip in: writers chip in toward a hidden pool; the maker is paid on delivery; the gift opens for the honoree with the letters", async () => {
+  const { host, ana, dami, maker, offerId } = await lettersWithMaker();
+  await host.startChipIn({ maker: "lina", offerId, note: "Dami at the lake, in ink" });
+  const ci = (await ana.chipIn())!;
+  assert.equal(ci.note, "Dami at the lake, in ink");
+  assert.equal(ci.maker, "lina");
+  assert.equal(ci.goal, (8n * CKB).toString());
+  // A circle's pool is never listed on the maker's page, so the surprise stays one.
+  assert.ok(!(await createApi(base).profile("lina")).pools.some((p) => p.id === ci.requestId));
+  assert.equal((await createApi(base).pool(ci.requestId)).text.includes("lake"), false);
+  // The maker reads the note from a copy sealed to their own key; the hub holds only ciphertext.
+  const item = (await maker.inbox()).find((x) => x.request.id === ci.requestId)!;
+  assert.equal(item.gift, true);
+  assert.equal(item.text, "Dami at the lake, in ink");
+  assert.equal((await createApi(base).pool(ci.requestId)).makerNote?.includes("lake"), false);
+
+  await host.chipInto(5n * CKB);
+  await ana.chipInto(3n * CKB);
+  await hub();
+  assert.equal((await ana.chipIn())!.state, "FUNDED");
+  await assert.rejects(maker.deliverPooled(ci.requestId, { data: te.encode("too early") }), /opening key|sign-ups/);
+
+  // Sign-ups close; the letters start and the maker delivers with W_h for dami.
+  await advance(DAY);
+  await maker.deliverPooled(ci.requestId, { data: te.encode("an ink drawing of Dami at the lake") });
+  await hub();
+  const pool = await createApi(base).pool(ci.requestId);
+  assert.equal(pool.state, "DELIVERED");
+  // 10% of paid work delivered (§7): each backer's payout is 90%.
+  assert.deepEqual(pool.pledges.map((p) => [p.amount, p.payoutAmount]).sort(), [[(3n * CKB).toString(), (27n * CKB / 10n).toString()], [(5n * CKB).toString(), (45n * CKB / 10n).toString()]]);
+  // The backers paid for it, so they see it now.
+  assert.equal(td.decode((await ana.chipInGift()).data), "an ink drawing of Dami at the lake");
+
+  await host.seal({ content: te.encode("The lake, 2019") });
+  await ana.seal({ content: te.encode("Your laugh") });
+  await assert.rejects(dami.open(), /not open yet/);
+  await advance(DAY);
+  await advance(2 * DAY);
+  const got = await dami.open();
+  assert.deepEqual(got.filter((x) => !x.gift).map((l) => td.decode(l.content)).sort(), ["The lake, 2019", "Your laugh"]);
+  const gift = got.find((x) => x.gift)!;
+  assert.equal(td.decode(gift.content), "an ink drawing of Dami at the lake");
+  assert.deepEqual(gift.gift, { requestId: ci.requestId, handle: "lina" });
+});
+
+test("chip in: a swapped key for the honoree is caught at the opening", async () => {
+  const { host, ana, dami, maker, offerId } = await lettersWithMaker();
+  await host.startChipIn({ maker: "lina", offerId, note: "a drawing" });
+  const { requestId } = (await ana.chipIn())!;
+  await host.chipInto(8n * CKB);
+  await advance(DAY);
+  await maker.deliverPooled(requestId, { data: te.encode("a drawing") });
+  await host.seal({ content: te.encode("hello") });
+  await advance(3 * DAY);
+  const row = circles.db.prepare("select gift_wrapped_key from requests where id = ?").get(requestId) as { gift_wrapped_key: string };
+  const w = Buffer.from(row.gift_wrapped_key, "base64");
+  w[w.length - 1] ^= 1;
+  circles.db.prepare("update requests set gift_wrapped_key = ? where id = ?").run(w.toString("base64"), requestId);
+  await assert.rejects(dami.open(), (e) => e instanceof VerificationError && /gift/.test(e.message));
+});
+
+test("chip in: a goal not reached when sealing closes gives every pledge back", async () => {
+  const { host, ana, offerId } = await lettersWithMaker();
+  await host.startChipIn({ maker: "lina", offerId, note: "a drawing" });
+  await ana.chipInto(3n * CKB);
+  await hub();
+  await advance(DAY);
+  await advance(DAY);
+  const { requestId } = (await ana.chipIn())!;
+  const pool = await createApi(base).pool(requestId);
+  assert.equal(pool.state, "GOAL_MISSED");
+  assert.equal(pool.releasedCount, 1);
+  assert.equal(pool.backers, 0);
+});
+
+test("chip in: only the host, only letters, one per circle, a goal the maker can work with, and a window that fits", async () => {
+  const { host, ana, maker, offerId } = await lettersWithMaker();
+  await assert.rejects(ana.startChipIn({ maker: "lina", offerId, note: "x" }), /host/);
+  await assert.rejects(host.startChipIn({ maker: "lina", offerId, note: "x", goalShannons: 7n * CKB }), /goal/);
+  const single = await maker.createOffer({ title: "A sketch", priceShannons: CKB, deliveryWindowSec: DAY / 1000 });
+  await assert.rejects(host.startChipIn({ maker: "lina", offerId: single.id, note: "x" }), /pooled/);
+  const slow = await maker.createOffer({ title: "A painting", priceShannons: CKB, deliveryWindowSec: 3 * DAY / 1000, goalShannons: 8n * CKB });
+  await assert.rejects(host.startChipIn({ maker: "lina", offerId: slow.id, note: "x" }), /window/);
+  // Without the copy sealed to the maker, or with one of the wrong size, the maker couldn't read the note.
+  const raw = (extra: object) => (host as any).signed("chip-in", { maker: "lina", offerId, note: "eA==", ...extra }).then((s: unknown) => createApi(base).circles.chipIn(host.cid, s as never));
+  await assert.rejects(raw({}), /makerNote/);
+  await assert.rejects(raw({ makerNote: "eA==" }), /makerNote/);
+  await host.startChipIn({ maker: "lina", offerId, note: "x" });
+  await assert.rejects(host.startChipIn({ maker: "lina", offerId, note: "x" }), /already/);
+
+  const { member: loopHost } = await Member.create(createApi(base), new MemoryStore(), wallet(), {
+    name: "Zines", template: "exchange", settings: LOOP, promiseShannons: PROMISE,
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "host",
+  }, opts());
+  await assert.rejects(loopHost.startChipIn({ maker: "lina", offerId, note: "x" }), /letters/);
+});
+
