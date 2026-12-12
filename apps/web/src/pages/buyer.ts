@@ -98,3 +98,41 @@ export const profile: Page = async ([handle], ctx) => {
   ];
 };
 
+export const ask: Page = async ([handle, offerId]) => {
+  const p = await api.profile(handle);
+  const offer = p.offers.find((o) => o.id === Number(offerId));
+  if (!offer) throw new Error(`@${handle} doesn't have that offer any more.`);
+  const connected = !!wallet().payRpc;
+  const text = h("textarea", { required: true, maxLength: 4000, placeholder: "Who it's for, what you'd like, anything they should know" }) as HTMLTextAreaElement;
+  const err = h("p", { class: "err" });
+  const send = h("button", { class: "btn" }, connected ? `Ask and set aside ${ckb(offer.price)}` : "Continue to payment") as HTMLButtonElement;
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    send.disabled = true;
+    err.textContent = "";
+    try {
+      const b = buyer();
+      const r = await b.ask({ handle, offerId: offer.id, text: text.value.trim() });
+      // With a connected wallet, asking and paying are one tap. If paying fails, the request page offers it again.
+      if (connected) await b.pay(r.invoice).catch((e2) => console.error(e2));
+      location.hash = `#/r/${r.requestId}`;
+    } catch (e2) {
+      err.textContent = message(e2);
+      send.disabled = false;
+    }
+  };
+  return [
+    h("section", null, h("p", { class: "eyebrow" }, h("a", { href: `#/@${handle}` }, `← ${p.displayName}`)), h("h1", null, offer.title)),
+    sheet("canary",
+      h("div", { class: "sheethead" }, h("span", null, "Your request"), h("span", null, "Buyer's copy")),
+      h("div", { class: "amount" }, ckb(offer.price)),
+      lines([["Delivered within", span(offer.delivery_window)], ["If it doesn't arrive", "you pay nothing"]]),
+      h("form", { onsubmit: submit },
+        h("label", null, "What would you like?", text),
+        h("p", { class: "note" }, `Private: only ${p.displayName} can read this.`),
+        send, err,
+      ),
+    ),
+  ];
+};
+
