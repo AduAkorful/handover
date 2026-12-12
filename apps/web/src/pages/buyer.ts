@@ -163,3 +163,165 @@ const RELEASED: Record<string, string> = {
   payout_failed: "The delivery couldn't be completed.",
 };
 
+export const request: Page = async ([idText], ctx) => {
+  const id = Number(idText);
+  const b = buyer();
+  let s;
+  try {
+    s = await b.secrets(id);
+  } catch {
+    return [h("section", null,
+      h("h1", null, "Made on another device."),
+      h("p", { class: "lede" }, "This request can only be opened in the browser it was made in."),
+      h("a", { class: "btn", href: `#/receipt/${id}` }, "Look for its receipt"),
+    )];
+  }
+  const title = h("h1");
+  const body = h("div", { class: "col" });
+  let drawn = "";
+  let stop = false;
+  ctx.cleanup(() => (stop = true));
+
+  async function draw(v: RequestView) {
+    const key = `${v.state}/${v.pledgeState}`;
+    if (key === drawn) return;
+    drawn = key;
+    const [head, parts] = await (v.state === "AWAITING_PAYMENT" ? awaiting(v) : v.state === "DELIVERED" ? delivered(v) : other(v));
+    if (stop) return;
+    title.replaceChildren(...head);
+    body.replaceChildren(...parts);
+  }
+
+  type View = [(Node | string)[], Node[]];
+  const tidy = (n: (Node | null | false)[]) => n.filter(Boolean) as Node[];
+
+  function awaiting(v: RequestView): View {
+    const err = h("p", { class: "err" });
+    const said = h("p", { class: "note", role: "status" });
+    const connected = !!wallet().payRpc;
+    const code = [
+      h("div", { class: "code", tabIndex: 0 }, v.invoice),
+      h("div", { class: "row" }, copyButton(v.invoice!, "Copy payment code"), v.invoiceExpiresAt ? h("span", { class: "tag" }, `Good for ${left(v.invoiceExpiresAt)}`) : null),
+    ];
+    return [["One step left: ", h("em", null, "set the money aside.")], tidy([
+      track(1),
+      h("p", null, "It's held for you, not spent. It only moves when your delivery arrives, and comes straight back if it doesn't."),
+      connected ? action(`Set aside ${ckb(v.amount)}`, async () => { await b.pay(v.invoice!); said.textContent = "On its way…"; }, { errEl: err }) : null,
+      connected
+        ? h("details", null, h("summary", null, "Pay from a different wallet"), h("div", { class: "col" }, code))
+        : h("div", { class: "col" }, h("p", { class: "note" }, "Paste this code into your wallet app to pay. This page moves on by itself."), code),
+      said, err,
+    ])];
+  }
+
+  async function other(v: RequestView): Promise<View> {
+    if (v.state === "OPEN")
+      return [["Reserved. ", h("em", null, `Over to @${s!.handle}.`)], [
+        track(2),
+        h("p", null, "Nothing more to do. Your delivery will appear right here."),
+        lines([["Due by", when(v.deliveryDeadline)], ["Time left", left(v.deliveryDeadline, now())], ["If it's late", "money comes back by itself"]]),
+      ]];
+    if (v.state === "DELIVERING") {
+      const pre = await b.preview(id).catch(() => null);
+      return [["It's ", h("em", null, "arriving…")], tidy([
+        track(2),
+        h("p", null, "Your delivery is here and the payment is going through. A few seconds."),
+        pre ? h("div", { class: "preview" }, h("span", { class: "tag" }, "A first peek"), show(pre.mime, pre.data, ctx.cleanup)) : null,
+      ])];
+    }
+    if (v.state === "RELEASED")
+      return [["Released. ", h("em", null, "You paid nothing.")], [
+        track(2, "Released"),
+        h("p", null, `${RELEASED[v.releaseReason ?? ""] ?? "The request ended without a delivery."} Your money is back with you.`),
+        h("a", { class: "btn plain", href: `#/@${s!.handle}` }, `Back to @${s!.handle}`),
+      ]];
+    return [["This one ", h("em", null, "timed out.")], [
+      track(1, "Closed"),
+      h("p", null, "No payment arrived in time, so the request was closed. Nothing was charged."),
+      h("a", { class: "btn", href: `#/@${s!.handle}` }, "Ask again"),
+    ]];
+  }
+
+  async function delivered(v: RequestView): Promise<View> {
+    let opened;
+    try {
+      opened = await b.open(id);
+    } catch (e) {
+      const bad = e instanceof VerificationError;
+      return [[bad ? "Something's off." : "Couldn't open it."], tidy([
+        bad ? h("p", null, `What arrived isn't what @${s!.handle} sent, so it wasn't opened. Try again in a moment.`) : null,
+        h("p", { class: "err" }, message(e)),
+      ])];
+    }
+    const work = unpack(opened.data);
+    const receipt = await b.receipt(id);
+    return [["It's here. ", h("em", null, "Delivered and paid.")], [
+      track(3),
+      h("span", { class: "stamp" }, "Delivered + paid"),
+      show(work.mime, work.data, ctx.cleanup) ?? h("p", null, `A file: ${work.name}`),
+      h("div", { class: "row" },
+        action(`Save ${work.name}`, () => download(work.name, work.mime, work.data), { class: "plain" }),
+        h("a", { class: "btn plain", href: `#/receipt/${id}` }, "See receipt"),
+      ),
+      h("p", { class: "note" }, `✓ Exactly what @${s!.handle} sent, and only you can open it.`),
+      h("hr", { class: "cut" }),
+      receipt.review ? reviewed(receipt) : reviewForm(opened.preview, v),
+    ]];
+  }
+
+  function reviewed(r: Receipt) {
+    return h("div", { class: "col" }, h("h2", null, "Your review"),
+      h("span", { class: "stars" }, stars(r.review!.rating)), r.review!.text ? h("p", { class: "quote" }, r.review!.text) : null);
+  }
+
+  function reviewForm(preview: { mime: string; data: Uint8Array } | null, v: RequestView) {
+    let rating = 0;
+    const rate = h("div", { class: "rate", role: "radiogroup", "aria-label": "Rating" }, [1, 2, 3, 4, 5].map((n) =>
+      h("button", { type: "button", role: "radio", "aria-label": `${n} of 5`, onclick: () => { rating = n; paint(); } }, "★")));
+    const paint = () => [...rate.children].forEach((c, i) => { c.classList.toggle("on", i < rating); c.setAttribute("aria-checked", String(i + 1 === rating)); });
+    paint();
+    const text = h("textarea", { placeholder: "A line or two for the next person", "aria-label": "Your review", maxLength: 1500, style: "min-height:4.5rem" }) as HTMLTextAreaElement;
+    const share = h("input", { type: "checkbox" }) as HTMLInputElement;
+    const err = h("p", { class: "err" });
+    return h("div", { class: "col" },
+      h("h2", null, "How was it?"),
+      rate, text,
+      preview ? h("label", { class: "check" }, share, "Show the peek with my review") : null,
+      action("Post review", async () => {
+        if (!rating) throw new Error("Pick a star rating first.");
+        await b.review(id, { rating, text: text.value.trim(), showPreview: share.checked });
+        drawn = "";
+        await draw(v);
+      }, { errEl: err }),
+      err,
+      h("p", { class: "note" }, "Marked as a verified purchase. Your name isn't shown."),
+    );
+  }
+
+  async function poll() {
+    while (!stop) {
+      try {
+        const v = await b.status(id);
+        await draw(v);
+        if (FINAL_STATES.has(v.state)) return;
+      } catch (e) {
+        console.error(e);
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  const first = await b.status(id);
+  await draw(first);
+  if (!FINAL_STATES.has(first.state)) poll();
+
+  return [
+    h("section", null, h("p", { class: "eyebrow" }, h("a", { href: `#/@${s.handle}` }, `@${s.handle}`), ` · ${when(s.createdAt)}`), title),
+    sheet("canary",
+      h("div", { class: "sheethead" }, h("span", null, no(id)), h("span", null, "Buyer's copy")),
+      s.text ? h("p", { class: "quote" }, s.text) : null,
+      h("div", { class: "amount" }, ckb(first.amount)),
+      body,
+    ),
+  ];
+};
+
