@@ -1,0 +1,163 @@
+# Handover web app
+
+Sealed circles in the **Wax** design: a deep wine ground, blush paper cards, Gloock for
+headlines, Figtree for text and seal red for the things that are yours. The picture in
+the middle of every circle shows where it is. In a loop, everyone is a parcel on a red
+thread round a red seal: dashed boxes fill as people join, "?" slips circle a hat during
+the draw, only your own stretch of thread shows while pieces are made, and all of it is
+drawn when everything opens. In a letters circle, envelopes sit round a gold seal with
+the person's name. The opening date is postmarked round the seal.
+
+The older pay-on-delivery screens (a maker's page, asking, paying, receipts) still work
+and sit under **Makers**.
+
+## Rules for the screens
+
+- **Plain words.** The main screens never say escrow, invoice, hold, preimage, node,
+  keys, hash, signature or wallet. People "put down a promise", "seal" a piece and
+  "break the seal". The technical words appear only under **Advanced**: in Settings, on
+  the circle page's "How the secret is kept", and under a step error.
+- **No framework and no build step.** Pages are TypeScript that build DOM nodes with
+  `h()`. Nothing uses `innerHTML`; names and pieces go in as text nodes.
+- **All protocol work is in `packages/client`** (`Member`, `Deliverer`, `Buyer`). The app
+  calls it and shows the result. Every check on what the hub sends happens there.
+- **Polling.** Every circle on this device ticks every 5 s while the app is open, on any
+  page. The draw needs every phone to take its turn, so a closed tab holds the draw up
+  until it is opened again.
+
+## Run it
+
+```bash
+npm run web:dev
+```
+
+Then open http://localhost:8500/. This needs the three local testnet Fiber nodes
+running: buyer 8340, hub 8341 and deliverer 8342. The dev server:
+
+- runs the backend in-process with a **fresh temporary data folder on every start**, so a
+  restart wipes every circle and every maker account;
+- passes `/rpc/buyer` to 8340 and `/rpc/deliverer` to 8342, so each browser profile pays
+  from the test nodes;
+- keeps a **test clock** for circles. A circle's dates are days apart by rule, so
+  `POST /dev/clock {to}` moves the circles' clock forward (never back). The yellow test
+  bar at the top of a circle page has the button for this: "Skip ahead: sealing closes"
+  and so on. Fiber and the request driver still run on real time.
+
+### Four people on one computer
+
+Each origin has its own storage, so these are four separate people in one browser:
+
+| Origin | Used as |
+|---|---|
+| `http://localhost:8500` | ama (host) |
+| `http://kofi.localhost:8500` | kofi |
+| `http://mika.localhost:8500` | mika |
+| `http://juno.localhost:8500` | juno |
+
+To reset one, open `/apps/web/dev/harness.html` on that origin (no app page open, or the
+delete waits), clear localStorage except `handover.wallet` and `handover.name`, and run
+`indexedDB.deleteDatabase('handover')`.
+
+## Pages
+
+| Address | What it is |
+|---|---|
+| `#/` | Your circles: the next thing waiting on you, invitations, every circle with its ring, templates. With no circles yet, a short welcome |
+| `#/new`, `#/new/:template` | Start a circle from a template (exchange, gifts, feedback, letters, own), with a live ring and a plain summary of the rules |
+| `#/new/invite/:cid` | The invite link to share, and the honoree's own link for letters |
+| `#/c/:code/:key` | Join from an invite: the rules, the promise (less with a record), your name and request card |
+| `#/c/:code/for/:honoreeCode` | The honoree's link for a letters circle |
+| `#/circle/:cid` | One circle through all its stages: sign-ups, draw, making and sealing, sealing closed, opening, after. Below the ring: people, settings, how the secret is kept, and the extras |
+| `#/money` | What's ready, what's set aside in promises and when each comes back, history, your record |
+| `#/makers` | On-call makers and the maker account: offers (for one person, or for a group to chip in on), backups to make, requests, deliver or decline |
+| `#/settings` | Your name in circles, a backup of this device, and the payment connection under Advanced |
+| `#/@handle`, `#/@handle/ask/:offer`, `#/r/:id`, `#/receipt/:id`, `#/requests` | The pay-on-delivery request screens |
+
+The circle page's extras (in `circle-extras.ts`): the promise, chip in, commission your
+piece, backups waiting for a maker, makers on call, the shelf, thank-you notes, the pot,
+run it again, letters from a circle, birthdays, and leave or cancel.
+
+## Files
+
+- `index.html`, `src/styles.css`: the shell and the whole look.
+- `fonts/`: Gloock and Figtree (Latin and extended Latin), served by the app itself, with
+  their SIL Open Font Licence texts. Keep those files next to the fonts. Other scripts fall
+  back to the system font.
+- `src/main.ts`: hash router, header and tab bar, test bar, view transitions (with a
+  300 ms fallback, since a background tab may not get a frame).
+- `src/dom.ts`: DOM and formatting helpers (`h`, `field`, `ckb`, `dayTime`, `plural`).
+- `src/env.ts`: the API, the key store, the payer and your name.
+- `src/circles.ts`: this device's circles. Loads them, ticks them every 5 s, keeps the
+  last view and the last step error of each, and tells the open page when one changes.
+  Also the templates and the plain labels for every setting.
+- `src/ring.ts`: what the circle pictures share. `liveRing` keeps one sized to its box;
+  `cardPicture` is the still one on cards. The drawings are SVG built with
+  `createElementNS`: `src/parcels.ts` (loops, and a shelf of made things for each
+  template) and `src/letters.ts` (envelopes, and the big seal both use).
+- `src/share.ts`, `src/qr.ts`: the invite card with its QR code, made on the device.
+- `src/theme.ts`: light and dark, switched by the moon or sun button in the header.
+- `src/envelope.ts`: file name and type wrapped around a piece.
+- `src/pages/`:
+  - `home.ts`, `start.ts`, `join.ts`;
+  - `circle.ts` (the stages, the step strip and the panel for each stage),
+    `circle-extras.ts` (everything below the ring), `pieces.ts` (sealing form, envelope
+    with its hint, an opened piece);
+  - `money.ts`, `settings.ts`, `studio.ts` (Makers), `buyer.ts` (requests).
+- `dev/`: the dev server and a plain test harness.
+
+## Checked so far
+
+In the app's built-in Chromium on 2026-12-08, against the three local testnet nodes, with
+four profiles:
+
+- ama started a creative exchange; kofi, mika and juno joined from the link.
+- The draw ran across the four browsers and every ring showed "your person".
+- ama sealed with a hint; juno saw her request card and the hint envelope; juno and kofi
+  sealed; mika missed.
+- At sealing close the backup notice appeared for the others (not for the person waiting,
+  whose own card would give it away). kofi took it from Makers and delivered it.
+- At the opening, ama broke her seal. juno opened hers: the ring named ama as her giver.
+  juno thanked ama (the note shows for ama) and put the piece on her shelf.
+- Run it again made a new circle and showed its invite page.
+
+On 2026-12-12:
+
+- The letters demo with chip in, in four profiles: the honoree's page showed no names and
+  nothing about the gift before the opening; the maker was paid 9 of the 10 CKB (the fee
+  is 10%); the writers could see the gift once it was made; juno broke the seal and read
+  both letters and the gift.
+- Every main screen, and a four-person loop with no promise from start to opening, in
+  headless Chromium at 1180 and 390 px wide. Nothing overflowed at phone width. Dark was
+  checked on home, templates, setup, Money and an opened loop.
+- A chip-in shows in the total a few seconds after paying, without a reload.
+
+Bugs found on the first run and fixed: the panel not updating while a request card or hint
+arrived; a host seeing their own backup notice; the Makers inbox failing on backups;
+"Due in" using the real clock; invoice expiry measured against the test clock; a failing
+tick freezing the circle view; raw errors leaking technical words into the main screen;
+breaking the seal failing after a released backup; the ring caption overlapping a seat;
+and the page not updating in a background tab.
+
+## Not yet checked
+
+- Commission your piece; on-call makers in Makers; volunteering to make a missing piece.
+- Money with real history (promises that came back).
+- A real phone, Safari and Firefox. No phone has scanned the QR code yet: test links only
+  open on this computer.
+- The opening animations with the window in front (the checks ran in a background pane,
+  which skips animation frames).
+
+## Known gaps
+
+- **Fiber routing on the test nodes.** The hub wouldn't route more than about 36 CKB to
+  the deliverer node, though the channel has far more; a dry run says "no path found",
+  most likely the node's memory of earlier failures. A backup payout of the exchange
+  template's default 50 CKB promise failed this way and was released. Use promises of
+  20 CKB or less in demos until this is understood.
+- The dev server wipes everything on restart (see above).
+- After a lot of skipping ahead, chip-ins are refused ("too late to join this pool"):
+  payments run on real time, so the circle's dates end up too far off. Restart the dev
+  server to reset the clock.
+- Only you and whoever made yours are named in an opened loop. Your device learns who made
+  yours, never the rest of the loop.
+- Keys are stored unprotected in IndexedDB (passkey protection is planned).
