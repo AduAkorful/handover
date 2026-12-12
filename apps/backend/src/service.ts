@@ -628,6 +628,158 @@ export class Service {
     return ids.map((r) => this.view(r.id));
   }
 
+  // ---------- pooled ----------
+
+  /**
+   * The deliverer delivers to every backer at once: one ciphertext, and for each held pledge
+   * the wrapped content key W_j, a signature naming that backer, and a payout invoice on that
+   * pledge's hash. The set must be exactly the pledges held right now.
+   */
+  async deliverPooled(requestId: number, p: {
+    ciphertext: Buffer;
+    preview?: { mime: string; data: Buffer };
+    backers: { paymentHash: string; wrappedKey: Buffer; commitment: string; payoutInvoice: string }[];
+    /** A circle's chip-in gift: W_h for the honoree, and the maker's signature over it (deliverables/29 §4.9.3). */
+    honoree?: { wrappedKey: Buffer; commitment: string };
+  }) {
+    const req = this.req(requestId);
+    if (req.kind !== "pooled") throw new UserError("not a pooled request", 400);
+    if (req.state !== "FUNDED") throw new UserError(`pool is ${req.state}; only a funded pool can be delivered`, 409);
+    const now = Date.now();
+    if (now >= req.delivery_deadline) throw new UserError("the delivery deadline has passed", 409);
+    const gift = this.giftFor(req);
+    if (gift && !p.honoree) throw new UserError("a circle's gift needs the honoree's wrapped key (honoree)", 400);
+    if (!gift && p.honoree) throw new UserError("only a circle's gift has an honoree", 400);
+    this.checkDeliverable(p);
+    if (!Array.isArray(p.backers) || p.backers.length === 0) throw new UserError("backers is required");
+    const held = poolPledges(this.db, requestId).filter((x) => x.state === "HELD");
+    const byHash = new Map(held.map((x) => [x.payment_hash, x]));
+    const given = new Set(p.backers.map((b) => b.paymentHash));
+    if (given.size !== p.backers.length || given.size !== held.length || held.some((x) => !given.has(x.payment_hash)))
+      throw new UserError("backers must be exactly the pledges held now; fetch the pool and try again", 409);
+    const d = this.deliverer(req.deliverer_id);
+    const ciphertextSha256 = toHex(await sha256(p.ciphertext));
+    const previewSha256 = toHex(await sha256(p.preview?.data ?? new Uint8Array(0)));
+    for (const b of p.backers) {
+      const pledge = byHash.get(b.paymentHash)!;
+      // I9 per backer: each payout needs time to finish before that backer's hold runs out.
+      if (pledge.hold_expires_at == null || pledge.hold_expires_at - now <= this.cfg.payoutMarginMs)
+        throw new UserError(`too close to the hold limit of pledge ${pledge.id} to pay out safely; wait for it to be released`, 409);
+      if (b.wrappedKey?.length !== WRAPPED_KEY_BYTES) throw new UserError(`wrappedKey for ${b.paymentHash} must be ${WRAPPED_KEY_BYTES} bytes`);
+      const msg = await commitmentMessage({
+        requestId, paymentHash: pledge.payment_hash, ciphertext: p.ciphertext, wrappedKey: b.wrappedKey,
+        buyerPublicKey: pledge.buyer_public_key, reviewPublicKey: pledge.review_public_key, preview: p.preview?.data,
+      });
+      if (!SIG.test(b.commitment ?? "") || !(await verify(d.signing_public_key, msg, b.commitment)))
+        throw new UserError(`commitment for ${b.paymentHash} does not match this pool, backer and ciphertext`, 401);
+      await this.checkPayoutInvoice(b.payoutInvoice, pledge, now);
+    }
+    if (gift) {
+      if (p.honoree!.wrappedKey?.length !== WRAPPED_KEY_BYTES) throw new UserError(`honoree.wrappedKey must be ${WRAPPED_KEY_BYTES} bytes`);
+      const msg = await giftMessage({ circleId: gift.cid, requestId, ciphertextSha256, wrappedKey: p.honoree!.wrappedKey, honoreeIK: gift.honoreeIK, openingPublic: gift.openingPublic });
+      if (!SIG.test(p.honoree!.commitment ?? "") || !(await verify(d.signing_public_key, msg, p.honoree!.commitment)))
+        throw new UserError("the honoree's key isn't signed by this maker for this gift, honoree and opening", 401);
+    }
+
+    // I1: everything is stored before any pledge reaches PAYING_OUT.
+    const blobId = this.storeBlob(p.ciphertext);
+    tx(this.db, () => {
+      const still = poolPledges(this.db, requestId).filter((x) => x.state === "HELD").map((x) => x.payment_hash);
+      if (still.length !== given.size || still.some((h) => !given.has(h)))
+        throw new UserError("the backers changed while delivering; fetch the pool and try again", 409);
+      this.moveOrConflict(() => moveRequest(this.db, requestId, "FUNDED", "DELIVERING", "api", { blob: blobId, backers: given.size }, {
+        deliverable_blob_id: blobId,
+        ciphertext_sha256: ciphertextSha256,
+        preview_mime: p.preview?.mime ?? null,
+        preview: p.preview ? p.preview.data.toString("base64") : null,
+        preview_sha256: previewSha256,
+        ...(gift ? { gift_wrapped_key: p.honoree!.wrappedKey.toString("base64"), gift_commitment: p.honoree!.commitment } : {}),
+      }));
+      for (const b of p.backers) {
+        movePledge(this.db, byHash.get(b.paymentHash)!.id, "HELD", "PAYING_OUT", "api", undefined, {
+          payout_invoice: b.payoutInvoice,
+          wrapped_key: b.wrappedKey.toString("base64"),
+          commitment: b.commitment,
+          next_check_at: 0,
+        });
+      }
+    });
+    for (const x of held) this.onChange(x.id);
+    return this.view(requestId);
+  }
+
+  private poolView(req: RequestRow, paymentHash?: string) {
+    const d = this.deliverer(req.deliverer_id);
+    const offer = this.offer(req.offer_id, false);
+    const pledges = poolPledges(this.db, req.id);
+    const t = poolTotals(pledges);
+    const mine = paymentHash ? pledges.find((x) => x.payment_hash === paymentHash) : undefined;
+    if (paymentHash && !mine) throw new UserError("no pledge with that payment hash in this pool", 404);
+    return {
+      id: req.id,
+      kind: "pooled" as const,
+      deliverer: { handle: d.handle, x25519PublicKey: d.x25519_public_key, signingPublicKey: d.signing_public_key },
+      offer: { id: offer.id, title: offer.title },
+      text: req.request_text,
+      state: req.state,
+      asset: req.asset,
+      goal: req.goal,
+      minPledge: offer.price,
+      pledged: t.pledged.toString(),
+      backers: t.backers,
+      settledCount: t.settled,
+      releasedCount: t.released,
+      fundingDeadline: req.funding_deadline,
+      deliveryDeadline: req.delivery_deadline,
+      deliveryWindowSec: req.delivery_window,
+      ciphertextSha256: req.ciphertext_sha256,
+      preview: req.preview ? { mime: req.preview_mime, data: req.preview } : null,
+      // A circle's chip-in gift: who W_h is for (the honoree's key and the opening key ρ come from
+      // the circle, so the maker takes them from the hub), and W_h once delivered.
+      circle: req.circle_id == null ? null : this.giftFor(req, false),
+      gift: req.gift_wrapped_key ? { wrappedKey: req.gift_wrapped_key, commitment: req.gift_commitment } : null,
+      // A circle pool's note sealed to the maker (text is sealed under the circle key). Null otherwise.
+      makerNote: req.maker_note ?? null,
+      // What the deliverer's device needs to wrap a key and sign for each backer.
+      // Public keys here are made per pledge, so they say nothing about who a backer is.
+      pledges: pledges.filter((x) => COUNTED.has(x.state)).map((x) => ({
+        paymentHash: x.payment_hash, slot: x.slot, buyerPublicKey: x.buyer_public_key, reviewPublicKey: x.review_public_key,
+        amount: x.amount, payoutAmount: x.payout_amount, state: x.state, holdExpiresAt: x.hold_expires_at,
+      })),
+      mine: mine ? {
+        paymentHash: mine.payment_hash,
+        amount: mine.amount,
+        state: mine.state,
+        status: statusWord(mine.state),
+        invoice: mine.state === "AWAITING_PAYMENT" ? mine.hub_invoice : null,
+        invoiceExpiresAt: mine.invoice_expires_at,
+        holdExpiresAt: mine.hold_expires_at,
+        releaseReason: mine.release_reason,
+        buyerPublicKey: mine.buyer_public_key,
+        reviewPublicKey: mine.review_public_key,
+        wrappedKey: mine.wrapped_key,
+        commitment: mine.commitment,
+        preimage: mine.state === "SETTLED" ? mine.preimage : null,
+      } : null,
+    };
+  }
+
+  /** Smallest pledge is the offer's price; amounts above it are welcome. */
+  private pledgeAmount(offer: OfferRow, raw: string): bigint {
+    const amount = parseAmount(raw);
+    if (amount < BigInt(offer.price)) throw new UserError(`the smallest pledge is ${offer.price}`);
+    return amount;
+  }
+
+  /**
+   * The minimum hold for a pool pledge made now: it must last until the pool's latest
+   * possible delivery deadline, plus the same margins a single request gets.
+   */
+  private poolHoldMs(req: RequestRow, now: number) {
+    const end = req.state === "FUNDED" ? req.delivery_deadline : collectingDeadline(req);
+    return Math.max(end - now, 0) + Math.max(this.cfg.payoutMarginMs, this.cfg.releaseMarginMs) + this.cfg.holdSlackMs;
+  }
+
   // ---------- shared ----------
 
   private checkCapacity(delivererId: number) {
