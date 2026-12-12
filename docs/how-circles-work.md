@@ -2,8 +2,7 @@
 
 A circle is a group where everyone secretly makes something for someone. Each piece is
 sealed on the maker's phone, and everything opens together at a set time. This page
-explains it in the words the app uses. The full design is in
-[`deliverables/29-sealed-circles-spec.md`](../deliverables/29-sealed-circles-spec.md).
+explains it in the words the app uses.
 
 > Draft, 2026-12-08. Written alongside the web app; it describes what is built on testnet,
 > not a live service.
