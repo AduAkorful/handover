@@ -200,3 +200,22 @@ async function open(key: CryptoKey, sealed: Uint8Array, aad: Uint8Array): Promis
   }
 }
 
+// ---------- request text: buyer → deliverer ----------
+
+async function requestKey(z: Uint8Array, buyerPublic: Hex, delivererPublic: Hex) {
+  const B = fromHex(buyerPublic, 32), D = fromHex(delivererPublic, 32);
+  return { key: await hkdf(z, concat(enc.encode(DOMAIN.request), B, D)), aad: concat(B, D) };
+}
+
+/** Buyer side. `buyer` is the ephemeral pair (b, B) made for this request. */
+export async function sealRequest(buyer: KeyPair, delivererPublic: Hex, text: Uint8Array, nonce?: Uint8Array) {
+  const { key, aad } = await requestKey(await sharedSecret(buyer, delivererPublic), buyer.publicKey, delivererPublic);
+  return seal(key, text, aad, nonce);
+}
+
+/** Deliverer side. */
+export async function openRequest(deliverer: KeyPair, buyerPublic: Hex, sealed: Uint8Array) {
+  const { key, aad } = await requestKey(await sharedSecret(deliverer, buyerPublic), buyerPublic, deliverer.publicKey);
+  return open(key, sealed, aad);
+}
+
