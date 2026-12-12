@@ -1032,6 +1032,43 @@ export class CircleService {
     });
   }
 
+  // ---------- makers on call (§4.9.5) ----------
+
+  /** The host adds a maker by handle, with the circle key sealed to that maker's key. */
+  async addOnCall(cid: string, s: Signed) {
+    return this.hostAction(cid, s, "on-call", (c) => {
+      const p = parse(s.payload);
+      if (this.settingsOf(c).miss !== "backup") throw new UserError("makers on call need the backup rule", 409);
+      if (["OPENED", "CANCELLED", "WAITING"].includes(c.state)) throw new UserError("too late to add makers", 409);
+      const d = this.db.prepare("select id from deliverers where handle = ?").get(String(p.handle ?? "")) as { id: number } | undefined;
+      if (!d) throw new UserError("maker not found", 404);
+      if (!this.db.prepare("select 1 from offers where deliverer_id = ? and active = 1").get(d.id)) throw new UserError("that maker has no offer", 409);
+      const key = b64(p.sealedKey, "sealedKey");
+      if (key.length !== SEALED_CIRCLE_KEY_BYTES) throw new UserError(`sealedKey is ${SEALED_CIRCLE_KEY_BYTES} bytes`);
+      this.db.prepare("insert into on_call (circle_id, deliverer_id, sealed_key) values (?, ?, ?) on conflict do update set sealed_key = excluded.sealed_key")
+        .run(c.id, d.id, key);
+    });
+  }
+
+  async removeOnCall(cid: string, s: Signed) {
+    return this.hostAction(cid, s, "on-call-remove", (c) => {
+      const handle = String(parse(s.payload).handle ?? "");
+      const r = this.db.prepare("delete from on_call where circle_id = ? and deliverer_id = (select id from deliverers where handle = ?)").run(c.id, handle);
+      if (r.changes !== 1) throw new UserError("that maker isn't on call here", 404);
+    });
+  }
+
+  /** For a maker's inbox: circles they're on call for, the circle key sealed to them, and open notices. Never the members. */
+  onCallFor(delivererId: number) {
+    const rows = this.db.prepare(
+      "select c.*, o.sealed_key from on_call o join circles c on c.id = o.circle_id where o.deliverer_id = ? and c.state in ('OPEN', 'DRAWING', 'MAKING', 'BACKUP')",
+    ).all(delivererId) as unknown as (CircleRow & { sealed_key: Uint8Array })[];
+    return rows.map((c) => ({
+      cid: c.cid, name: c.name, state: c.state, sealBy: c.seal_by, opensAt: c.opens_at, sealedKey: Buffer.from(c.sealed_key).toString("base64"),
+      ...this.waitingList(c.cid),
+    }));
+  }
+
   // ---------- helpers ----------
 
   /**
