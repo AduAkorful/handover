@@ -483,6 +483,80 @@ export class CircleService {
     };
   }
 
+  // ---------- cards and pieces ----------
+
+  async postCard(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "card");
+    const blob = b64(parse(s.payload).card, "card");
+    if (blob.length !== CARD_SEALED_BYTES) throw new UserError(`a sealed card is ${CARD_SEALED_BYTES} bytes`);
+    tx(this.db, () => {
+      const cur = this.circle(cid);
+      if (cur.state !== "MAKING") throw new UserError("cards are posted after the draw, before sealing closes", 409);
+      if (m.state !== "IN" || m.role !== "member") throw new UserError("you're not in this circle", 403);
+      this.db.prepare("insert into cards (circle_id, member_id, blob) values (?, ?, ?) on conflict (circle_id, member_id) do update set blob = excluded.blob")
+        .run(cur.id, m.id, blob);
+    });
+    return { ok: true };
+  }
+
+  /** All cards, ordered by their hash so the order says nothing about who posted them. */
+  cards(cid: string) {
+    const c = this.circle(cid);
+    const rows = this.db.prepare("select blob from cards where circle_id = ?").all(c.id) as { blob: Uint8Array }[];
+    return { cards: sortByHash(rows.map((r) => Buffer.from(r.blob))).map((b) => b.toString("base64")) };
+  }
+
+  /** Seal or replace your piece. The tag and body sizes are fixed, so they say nothing about the content. */
+  async postPiece(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "piece");
+    const p = parse(s.payload);
+    const tag = b64(p.tag, "tag"), body = b64(p.body, "body");
+    if (tag.length !== TAG_BYTES) throw new UserError(`a tag is ${TAG_BYTES} bytes`);
+    if (!BODY_SIZES.has(body.length)) throw new UserError("the body must be padded to a size bucket");
+    const now = this.now();
+    const blobId = storeBlob(this.db, this.cfg.blobDir, body);
+    tx(this.db, () => {
+      const cur = this.circle(cid);
+      if (cur.state !== "MAKING" || now >= cur.seal_by) throw new UserError("sealing has closed", 409);
+      if (m.state !== "IN" || m.role !== "member") throw new UserError("you're not in this circle", 403);
+      this.db.prepare(
+        `insert into pieces (circle_id, member_id, tag, body_blob_id, sealed_at) values (?, ?, ?, ?, ?)
+         on conflict (circle_id, member_id) do update set tag = excluded.tag, body_blob_id = excluded.body_blob_id, sealed_at = excluded.sealed_at`,
+      ).run(cur.id, m.id, tag, blobId, now);
+    });
+    return { ok: true, sealedAt: now };
+  }
+
+  /** All tags and their bodies' ids, ordered by tag hash. Bodies are public: nobody can open one before the opening. */
+  pieces(cid: string) {
+    const c = this.circle(cid);
+    const rows = this.db.prepare("select p.tag, b.sha256 from pieces p join blobs b on b.id = p.body_blob_id where p.circle_id = ?")
+      .all(c.id) as { tag: Uint8Array; sha256: string }[];
+    const byTag = new Map(rows.map((r) => [Buffer.from(r.tag).toString("base64"), r.sha256]));
+    return {
+      pieces: sortByHash(rows.map((r) => Buffer.from(r.tag))).map((t) => {
+        const tag = t.toString("base64");
+        return { tag, body: byTag.get(tag)! };
+      }),
+    };
+  }
+
+  /** A piece's sealed body, by its SHA-256. Only bodies of this circle are served. */
+  bodyPath(cid: string, sha: string): string {
+    const c = this.circle(cid);
+    // Pieces, backups made by volunteers, and live shelf items: all sealed, all public.
+    const row = this.db.prepare(
+      `select b.storage_path from blobs b where b.sha256 = ? and (
+         b.id in (select body_blob_id from pieces where circle_id = ?)
+         or b.id in (select volunteer_body_blob_id from waiting where circle_id = ?)
+         or b.id in (select blob_id from shelf where circle_id = ? and removed_at is null))`,
+    ).get(sha, c.id, c.id, c.id) as { storage_path: string } | undefined;
+    if (!row) throw new UserError("no such piece", 404);
+    return row.storage_path;
+  }
+
   // ---------- helpers ----------
 
   /**
