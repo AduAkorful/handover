@@ -637,6 +637,148 @@ export class CircleService {
     return this.db.prepare("select from_state, to_state, cause, detail, at from events where entity = 'circle' and entity_id = ? order by id").all(c.id);
   }
 
+  // ---------- used by the driver ----------
+
+  /** Sign-ups closed: start the draw, or go straight to making for a letters circle. */
+  async closeSignups(c: CircleRow) {
+    const settings = this.settingsOf(c);
+    const now = this.now();
+    if (settings.who === "one") {
+      tx(this.db, () => {
+        this.dropPending(c.id, now);
+        const ins = this.db.prepare("select role, count(*) n from members where circle_id = ? and state = 'IN' group by role").all(c.id) as { role: string; n: number }[];
+        const writers = ins.find((r) => r.role === "member")?.n ?? 0, honoree = ins.find((r) => r.role === "honoree")?.n ?? 0;
+        if (writers < 1 || honoree !== 1 || !this.hostIn(c)) return this.cancelFrom(c, honoree !== 1 ? "honoree_missing" : "too_few");
+        moveCircle(this.db, c.id, "OPEN", "MAKING", "scheduler", { writers });
+      });
+      // Letters are sealed to the honoree's identity key and the opening key, made now.
+      if (this.circle(c.cid).state === "MAKING") await this.makeOpeningKey(c);
+      return;
+    }
+    tx(this.db, () => {
+      this.dropPending(c.id, now);
+      const n = this.drawMembers(c).length;
+      if (n < MIN_LOOP || !this.hostIn(c)) return this.cancelFrom(c, !this.hostIn(c) ? "host_missing" : "too_few");
+      moveCircle(this.db, c.id, "OPEN", "DRAWING", "scheduler", { members: n }, {
+        shufflers: JSON.stringify(this.shufflerOrder(c)), draw_attempt: 0, draw_started_at: now,
+      });
+    });
+  }
+
+  /**
+   * Member ids that shuffle, in peel order: the host first, then by SHA-256(domain ‖ cid ‖ IK)
+   * (the same order as pickShufflers in the crypto package, computed synchronously here so a
+   * redraw can pick again inside its transaction).
+   */
+  private shufflerOrder(c: CircleRow): number[] {
+    const rank = (ik: Hex) => createHash("sha256").update(CIRCLE_DOMAIN.shuffler).update(fromHex(c.cid, 16)).update(fromHex(ik, 32)).digest("hex");
+    const others = this.drawMembers(c).filter((m) => m.id !== c.host_member_id).map((m) => ({ id: m.id, rank: rank(m.ik) }));
+    others.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0));
+    return [c.host_member_id!, ...others.slice(0, Math.min(others.length + 1, MAX_SHUFFLERS) - 1).map((o) => o.id)];
+  }
+
+  /** The draw ran out of time: drop whoever held it up, then draw again. */
+  drawTimedOut(c: CircleRow) {
+    const now = this.now();
+    tx(this.db, () => {
+      const cur = this.circle(c.cid);
+      if (cur.state !== "DRAWING" || cur.record) return;
+      const members = this.drawMembers(cur).map((m) => m.id);
+      const shufflers = this.shufflerIds(cur);
+      const has = (sql: string) => new Set((this.db.prepare(sql).all(cur.id, cur.draw_attempt) as { member_id: number }[]).map((r) => r.member_id));
+      const onions = has("select member_id from onions where circle_id = ? and attempt = ?");
+      let late: number[];
+      if (onions.size < members.length) late = members.filter((id) => !onions.has(id));
+      else {
+        const done = (this.db.prepare("select count(*) n from rounds where circle_id = ? and attempt = ?").get(cur.id, cur.draw_attempt) as { n: number }).n;
+        if (done < shufflers.length) late = [shufflers[done]];
+        else {
+          const gos = has("select member_id from gos where circle_id = ? and attempt = ?");
+          late = members.filter((id) => !gos.has(id));
+        }
+      }
+      // The host can't be dropped: their circle ends instead.
+      if (late.includes(cur.host_member_id!)) return this.cancelFrom(cur, "host_timed_out");
+      for (const id of late) this.dropMember(id, "REMOVED", "draw_timeout", now);
+      this.redraw(this.circle(c.cid), { reason: "timeout", removed: late });
+    });
+  }
+
+  /** Write the locked record to CKB, then the circle moves on to making. */
+  /**
+   * One step of locking the hat: write the record if no transaction is known, otherwise follow it.
+   * Making starts only once the record is committed; a lost transaction is written again, and the
+   * writer finds a record already on chain before sending, so a retry never writes it twice.
+   */
+  async lockHat(c: CircleRow, hat: HatWriter): Promise<HatStatus | "sent"> {
+    if (!c.record_tx_hash) {
+      const txHash = await hat.write(c.record!);
+      tx(this.db, () => {
+        const cur = this.circle(c.cid);
+        if (cur.state !== "DRAWING" || cur.record !== c.record || cur.record_tx_hash) return;
+        this.db.prepare("update circles set record_tx_hash = ? where id = ?").run(txHash, c.id);
+        noteCircle(this.db, c.id, "DRAWING", "scheduler", { record: c.record, sent: txHash });
+      });
+      return "sent";
+    }
+    const status = await hat.status(c.record_tx_hash);
+    tx(this.db, () => {
+      const cur = this.circle(c.cid);
+      if (cur.state !== "DRAWING" || cur.record_tx_hash !== c.record_tx_hash) return;
+      if (status === "committed")
+        moveCircle(this.db, c.id, "DRAWING", "MAKING", "scheduler", { record: c.record, txHash: c.record_tx_hash });
+      else if (status === "gone") {
+        this.db.prepare("update circles set record_tx_hash = null where id = ?").run(c.id);
+        noteCircle(this.db, c.id, "DRAWING", "scheduler", { record: c.record, gone: c.record_tx_hash });
+      }
+    });
+    return status;
+  }
+
+  /**
+   * Sealing closed. P1, in one transaction: a promise is kept only if its member has no piece.
+   * Returns the members who missed.
+   */
+  closeSealing(c: CircleRow): number[] {
+    const settings = this.settingsOf(c);
+    const released: number[] = [];
+    const out = tx(this.db, () => {
+      const cur = this.circle(c.cid);
+      if (cur.state !== "MAKING") return [];
+      const makers = this.db.prepare("select id from members where circle_id = ? and state = 'IN' and role = 'member'").all(cur.id) as { id: number }[];
+      const sealed = new Set((this.db.prepare("select member_id from pieces where circle_id = ?").all(cur.id) as { member_id: number }[]).map((r) => r.member_id));
+      const missed = makers.filter((m) => !sealed.has(m.id)).map((m) => m.id);
+      for (const m of makers) {
+        const pr = this.latestPromise(m.id);
+        if (!pr || pr.state !== "HELD") continue;
+        if (sealed.has(m.id)) movePromise(this.db, pr.id, "HELD", "RETURNING", "scheduler", undefined, { release_reason: "sealed", next_check_at: 0 });
+        else movePromise(this.db, pr.id, "HELD", "KEEPING", "scheduler", undefined, { release_reason: "missed", next_check_at: 0 });
+      }
+      const backup = missed.length > 0 && settings.miss === "backup" && settings.who === "loop";
+      moveCircle(this.db, cur.id, "MAKING", backup ? "BACKUP" : "WAITING", "scheduler", { missed: missed.length });
+      // Chip in closes with sealing: a pool still short of its goal gives every pledge back.
+      const pool = this.db.prepare("select * from requests where circle_id = ? and state = 'COLLECTING'").get(cur.id) as unknown as RequestRow | undefined;
+      if (pool) released.push(...closePool(this.db, pool, "GOAL_MISSED", "goal_missed", "scheduler", this.now()));
+      return missed;
+    });
+    for (const id of released) this.requests?.onChange(id);
+    return out;
+  }
+
+  /** An hour before the opening: a notice nobody took is now owed to the person waiting. */
+  backupsClosed(c: CircleRow) {
+    tx(this.db, () => {
+      moveCircle(this.db, c.id, "BACKUP", "WAITING", "scheduler");
+      // An unpaid notice nobody made has nothing to pay out.
+      this.db.prepare("update waiting set state = case when promise_id is null then 'UNMADE' else 'OWED' end where circle_id = ? and state = 'WAITING'").run(c.id);
+    });
+  }
+
+  opened(c: CircleRow) {
+    moveCircle(this.db, c.id, "WAITING", "OPENED", "scheduler");
+  }
+
+
   // ---------- helpers ----------
 
   /**
