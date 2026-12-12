@@ -149,11 +149,9 @@ and the page not updating in a background tab.
 
 ## Known gaps
 
-- **Fiber routing on the test nodes.** The hub wouldn't route more than about 36 CKB to
-  the deliverer node, though the channel has far more; a dry run says "no path found",
-  most likely the node's memory of earlier failures. A backup payout of the exchange
-  template's default 50 CKB promise failed this way and was released. Use promises of
-  20 CKB or less in demos until this is understood.
+- **Payouts to makers who aren't the hub's direct peers.** After a failed payment fnn avoids
+  that channel for up to about 13 hours. The hub clears this with a probe for a direct peer
+  (`experiments/e12`); for anyone further away it gives up after three quick tries.
 - The dev server wipes everything on restart (see above).
 - After a lot of skipping ahead, chip-ins are refused ("too late to join this pool"):
   payments run on real time, so the circle's dates end up too far off. Restart the dev
