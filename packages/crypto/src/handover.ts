@@ -108,3 +108,26 @@ function u64big(n: bigint): Uint8Array {
 const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 
+// ---------- hashes and slot secrets ----------
+
+export async function sha256(data: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await subtle.digest("SHA-256", data));
+}
+
+export async function slotSecret(seed: Uint8Array, slot: number): Promise<Hex> {
+  if (seed.length !== 32) throw new RangeError("seed must be 32 bytes");
+  if (!Number.isSafeInteger(slot) || slot < 0) throw new RangeError(`bad slot ${slot}`);
+  const key = await subtle.importKey("raw", seed, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return toHex(new Uint8Array(await subtle.sign("HMAC", key, enc.encode(DOMAIN.slot + slot))));
+}
+
+export async function paymentHash(preimage: Hex): Promise<Hex> {
+  return toHex(await sha256(fromHex(preimage, 32)));
+}
+
+export async function slotBatch(seed: Uint8Array, first: number, count: number) {
+  const out: { slot: number; paymentHash: Hex }[] = [];
+  for (let k = 0; k < count; k++) out.push({ slot: first + k, paymentHash: await paymentHash(await slotSecret(seed, first + k)) });
+  return out;
+}
+
