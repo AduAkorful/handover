@@ -265,3 +265,86 @@ test("hat record changes with every committed field", async () => {
     assert.notEqual(await c.hatRecord({ ...base, ...change }), r);
 });
 
+// ---------- byte-for-byte against the independent Python implementation ----------
+
+
+const cv = JSON.parse(readFileSync(new URL("./circle-vectors.json", import.meta.url), "utf8"));
+const K = (l: string): KeyPair => cv.keys[l];
+const N = (i: number) => fromHex(cv.nonce[String(i)]);
+const id = cv.circleId as string;
+const sha = async (b: Uint8Array) => toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", b)));
+
+test("vectors: onion layers", async () => {
+  const sh = [0, 1, 2].map((j) => K(`vec shuffler ${j}`).publicKey);
+  const blob = await c.buildOnion(K("vec member draw").publicKey, sh, id, cv.onion.attempt, {
+    ephs: [0, 1, 2].map((j) => K(`vec layer eph ${j}`)), nonces: [N(10), N(11), N(12)],
+  });
+  assert.equal(toHex(blob), cv.onion.blob);
+  let list = [blob];
+  for (let j = 0; j < 3; j++) list = await c.peelAndShuffle(K(`vec shuffler ${j}`), list, id, cv.onion.attempt, j, 3);
+  assert.equal(toHex(list[0]), K("vec member draw").publicKey);
+});
+
+test("vectors: card", async () => {
+  const sealed = await c.sealCard(K("vec giver draw").publicKey, te.encode(cv.card.plaintext), id, { eph: K("vec card eph"), nonce: N(20) });
+  assert.equal(toHex(sealed), cv.card.sealed);
+  assert.equal(td.decode((await c.findMyCard(K("vec giver draw"), [sealed], id)).card), cv.card.plaintext);
+});
+
+test("vectors: piece tag with hint, and body under the opening key", async () => {
+  const p = await c.sealPiece(K("vec recipient draw").publicKey, K("vec opening").publicKey, id, {
+    header: JSON.parse(cv.piece.header), content: te.encode(cv.piece.content), hint: { kind: "text", text: cv.piece.hint },
+  }, { eph: K("vec piece eph"), nonce: N(31), bodyNonce: N(30) });
+  assert.equal(toHex(p.body), cv.piece.body);
+  assert.equal(await sha(p.tag), cv.piece.tagSha256);
+  const got = await c.openPiece(K("vec recipient draw"), K("vec opening"), id, p.tag, p.body);
+  assert.equal(td.decode(got.content), cv.piece.content);
+});
+
+test("vectors: circle key and on-call sealing", async () => {
+  const C = fromHex(cv.circleKey.key);
+  assert.equal(toHex(await c.sealForCircle(C, id, "waiting", te.encode(cv.circleKey.waitingPlain), N(40))), cv.circleKey.waiting);
+  assert.equal(toHex(await c.sealCircleKeyTo(K("vec maker").publicKey, C, id, { eph: K("vec on-call eph"), nonce: N(41) })), cv.circleKey.forMaker);
+});
+
+test("vectors: shelf item and invite", async () => {
+  const C = fromHex(cv.circleKey.key);
+  const shelf = await c.sealShelfItem(C, id, te.encode(cv.after.shelfPlain), N(60));
+  assert.equal(toHex(shelf), cv.after.shelf);
+  assert.equal(td.decode(await c.openShelfItem(C, id, shelf)), cv.after.shelfPlain);
+  const invite = await c.sealInvite(K("vec member ik").publicKey, te.encode(cv.after.invitePlain), id, { eph: K("vec invite eph"), nonce: N(61) });
+  assert.equal(toHex(invite), cv.after.invite);
+  assert.deepEqual((await c.findMyInvites(K("vec member ik"), [invite], id)).map((x) => td.decode(x)), [cv.after.invitePlain]);
+});
+
+test("vectors: chip-in wrap for the honoree", async () => {
+  const w = await c.wrapForHonoree(K("vec maker"), K("vec honoree").publicKey, K("vec opening").publicKey, id, cv.chipIn.requestId, fromHex(cv.chipIn.contentKey), N(50));
+  assert.equal(toHex(w), cv.chipIn.wrapped);
+  assert.equal(toHex(await c.unwrapForHonoree(K("vec honoree"), K("vec opening"), K("vec maker").publicKey, id, cv.chipIn.requestId, w)), cv.chipIn.contentKey);
+  const gift = await c.giftMessage({
+    circleId: id, requestId: cv.chipIn.requestId, ciphertextSha256: toHex(await sha256(te.encode(cv.chipIn.ciphertext))), wrappedKey: w,
+    honoreeIK: K("vec honoree").publicKey, openingPublic: K("vec opening").publicKey,
+  });
+  assert.equal(toHex(gift), cv.chipIn.gift);
+});
+
+test("vectors: list hash, hat record and every signed message", async () => {
+  const m = cv.messages;
+  const finals = [0, 1, 2, 3].map((i) => fromHex(K(`vec final ${i}`).publicKey));
+  assert.equal(await c.listHash(finals), m.finalHash);
+  assert.equal(await c.hatRecord({ circleId: id, finalHash: m.finalHash, openingPublic: K("vec opening").publicKey, opensAt: m.opensAt, n: 4 }), m.record);
+  assert.equal(toHex(c.roundMessage({ circleId: id, attempt: cv.onion.attempt, round: 1, inputHash: m.inHash, outputHash: m.outHash })), m.round);
+  const go = c.goMessage({ circleId: id, attempt: cv.onion.attempt, ok: true, finalHash: m.finalHash });
+  assert.equal(toHex(go), m.go);
+  assert.equal(await sign(m.ivk, go), m.goSig);
+  assert.equal(toHex(await c.actionMessage({ circleId: id, action: "seal", body: te.encode(m.actionBody), time: 1_797_000_000_123 })), m.action);
+  assert.equal(toHex(c.claimMessage({ circleId: id, drawKey: K("vec member draw").publicKey })), m.claim);
+  assert.equal(toHex(await c.pieceSigMessage({ circleId: id, recipient: K("vec recipient draw").publicKey, content: te.encode(cv.piece.content), hint: { kind: "text", text: cv.piece.hint } })), m.pieceSig);
+  assert.equal(toHex(c.showedUpMessage({ circleId: id, ik: K("vec member ik").publicKey, handle: "mika", sealedAt: 1_796_900_000_000, record: m.record })), m.showedUp);
+  assert.equal(toHex(c.recordMessage({ circleId: id, ik: K("vec member ik").publicKey })), m.recordJoin);
+});
+
+test("vectors: shuffler order", async () => {
+  const iks = Array.from({ length: 8 }, (_, i) => K(`vec ik ${i}`).publicKey);
+  assert.deepEqual(await c.pickShufflers(id, iks[5], iks), cv.shufflerOrder);
+});
