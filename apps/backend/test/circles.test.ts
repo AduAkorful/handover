@@ -1,0 +1,267 @@
+// Sealed circles through the service and driver, with a fake hub node (deliverables/29 §8).
+import { strict as assert } from "node:assert";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { beforeEach, test } from "node:test";
+import * as cc from "../../../packages/crypto/src/circles.ts";
+import { generateEd25519, generateX25519, type KeyPair, openDeliverable, sealDeliverable, commitmentMessage, sign, slotBatchMessage, toHex } from "../../../packages/crypto/src/handover.ts";
+import { paymentHashOf, slotHashes, slotSecret } from "../../../packages/crypto/src/slots.ts";
+import type { Hex } from "../../../packages/fiber-rpc/src/index.ts";
+import { CircleDriver } from "../src/circle-driver.ts";
+import { AtRest, CircleService, type HatStatus, type Signed } from "../src/circles.ts";
+import { openDb } from "../src/db.ts";
+import { Driver } from "../src/driver.ts";
+import { Service } from "../src/service.ts";
+import { DEFAULT_CONFIG, type HubConfig, UserError } from "../src/types.ts";
+import { FakeFiber } from "./fake-fiber.ts";
+
+const HOUR = 3600_000, DAY = 24 * HOUR;
+const PROMISE = 5_0000_0000n; // 5 CKB
+const quiet = { info() {}, error() {} };
+const te = new TextEncoder(), td = new TextDecoder();
+
+let fiber: FakeFiber, svc: CircleService, driver: CircleDriver, cfg: HubConfig, clock: number;
+let requests: Service, engine: Driver, hubKey: KeyPair;
+let hat: { records: string[]; fail: boolean; status: HatStatus; asked: number };
+
+beforeEach(async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "circles-test-"));
+  cfg = { ...DEFAULT_CONFIG, blobDir: path.join(dir, "blobs") };
+  const db = openDb(path.join(dir, "t.db"));
+  fiber = new FakeFiber();
+  requests = new Service(db, fiber, cfg);
+  engine = new Driver(db, fiber, cfg, quiet);
+  hubKey = await generateEd25519();
+  svc = new CircleService(db, fiber, cfg, new AtRest(randomBytes(32)), { requests, hubKey });
+  clock = Date.now();
+  svc.now = () => clock;
+  fiber.now = () => clock;
+  hat = { records: [], fail: false, status: "committed", asked: 0 };
+  driver = new CircleDriver(svc, {
+    chain: null,
+    async write(record) {
+      if (hat.fail) throw new Error("ckb down");
+      hat.records.push(record);
+      return `0x${"ab".repeat(31)}${hat.records.length.toString(16).padStart(2, "0")}`;
+    },
+    async status() {
+      hat.asked++;
+      return hat.status;
+    },
+  }, quiet);
+});
+
+/** Lets the driver catch up with everything due at the current clock. */
+async function drain(rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    // Promises poll the node every second; here the clock stands still, so poll now.
+    svc.db.exec("update promises set next_check_at = 0");
+    svc.db.exec("update pledges set next_check_at = 0");
+    svc.db.exec("update payouts set next_check_at = 0");
+    await engine.tick();
+    await driver.tick();
+  }
+}
+
+async function advance(ms: number) {
+  clock += ms;
+  await drain();
+}
+
+interface Person {
+  handle: string;
+  ik: KeyPair;
+  ivk: KeyPair;
+  draw: KeyPair;
+  id?: number;
+  paymentHash?: Hex;
+}
+
+async function person(handle: string): Promise<Person> {
+  return { handle, ik: await generateX25519(), ivk: await generateEd25519(), draw: await generateX25519() };
+}
+
+async function signed(p: Person, cid: string, action: string, payload: unknown, opts: { member?: boolean; time?: number } = {}): Promise<Signed> {
+  const body = JSON.stringify(payload);
+  const time = opts.time ?? clock;
+  const sig = await sign(p.ivk, await cc.actionMessage({ circleId: cid, action, body: te.encode(body), time }));
+  return { payload: body, time, sig, member: opts.member === false ? undefined : p.id };
+}
+
+const keys = (p: Person) => ({ handle: p.handle, ik: p.ik.publicKey, ivk: p.ivk.publicKey });
+const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
+const unb64 = (s: string) => new Uint8Array(Buffer.from(s, "base64"));
+
+const LOOP = { who: "loop", ask: "card", seal: ["write", "file"], miss: "backup", names: "reveal" };
+
+async function makeCircle(host: Person, over: Record<string, unknown> = {}) {
+  const cid = cc.newCircleId();
+  const payload = {
+    cid, name: "Winter zine swap", template: "exchange", settings: LOOP, promiseAmount: PROMISE.toString(),
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, host: keys(host), ...over,
+  };
+  const r = await svc.create(await signed(host, cid, "create", payload, { member: false }));
+  host.id = r.memberId;
+  host.paymentHash = r.paymentHash;
+  return { cid, ...r };
+}
+
+async function join(cid: string, p: Person, extra: Record<string, unknown> = {}) {
+  const r = await svc.join(cid, await signed(p, cid, "join", { ...keys(p), ...extra }, { member: false }));
+  p.id = r.memberId;
+  p.paymentHash = r.paymentHash;
+  return r;
+}
+
+/** Each person's node pays their promise; the hub sees it held. */
+async function pay(...ps: Person[]) {
+  for (const p of ps) if (p.paymentHash) fiber.buyerPays(p.paymentHash);
+  await drain();
+}
+
+/** A circle of n with everyone's promise held. */
+async function fullCircle(n: number, over: Record<string, unknown> = {}) {
+  const ps = await Promise.all(Array.from({ length: n }, (_, i) => person(`p${i}`)));
+  const c = await makeCircle(ps[0], over);
+  for (const p of ps.slice(1)) await join(c.cid, p);
+  await pay(...ps);
+  return { c, ps };
+}
+
+/** Runs the draw through the service, every member following the protocol. */
+async function runDraw(cid: string, ps: Person[], o: { noGo?: Person } = {}) {
+  let d = svc.draw(cid);
+  const shufflerIKs = d.shufflers.map((id) => ps.find((p) => p.id === id)!.ik.publicKey);
+  for (const p of ps.filter((p) => d.members.some((m) => m.id === p.id))) {
+    const onion = await cc.buildOnion(p.draw.publicKey, shufflerIKs, cid, d.attempt);
+    await svc.postOnion(cid, await signed(p, cid, "onion", { attempt: d.attempt, onion: b64(onion) }));
+  }
+  const k = d.shufflers.length;
+  for (let j = 0; j < k; j++) {
+    d = svc.draw(cid);
+    const s = ps.find((p) => p.id === d.shufflers[j])!;
+    const input = j === 0 ? d.onions.map((o) => unb64(o.onion)) : d.rounds[j - 1].list.map(unb64);
+    const out = await cc.peelAndShuffle(s.ik, input, cid, d.attempt, j, k);
+    const roundSig = await sign(s.ivk, cc.roundMessage({ circleId: cid, attempt: d.attempt, round: j, inputHash: await cc.listHash(input), outputHash: await cc.listHash(out) }));
+    await svc.postRound(cid, j, await signed(s, cid, "round", { attempt: d.attempt, list: out.map(b64), roundSig }));
+  }
+  d = svc.draw(cid);
+  const final = d.rounds[k - 1].list.map(unb64);
+  const finalHash = await cc.listHash(final);
+  let last: { locked: boolean } = { locked: false };
+  for (const p of ps.filter((p) => d.members.some((m) => m.id === p.id))) {
+    cc.findSeat(final, p.draw.publicKey, final.length);
+    const ok = p !== o.noGo;
+    const goSig = await sign(p.ivk, cc.goMessage({ circleId: cid, attempt: d.attempt, ok, finalHash }));
+    last = await svc.postGo(cid, await signed(p, cid, "go", { attempt: d.attempt, ok, goSig }));
+    if (!ok) break;
+  }
+  await drain();
+  return { final, last };
+}
+
+/** Who each member makes for, by index into ps. */
+function pairs(ps: Person[], final: Uint8Array[]) {
+  const n = final.length;
+  const bySeat = new Map(ps.map((p) => [cc.findSeat(final, p.draw.publicKey, n), p]));
+  return new Map(ps.map((p) => [p, bySeat.get(cc.personOf(cc.findSeat(final, p.draw.publicKey, n), n))!]));
+}
+
+async function sealFor(giver: Person, recipient: Person, cid: string, text: string) {
+  const v = svc.lockView(cid);
+  const piece = await cc.sealPiece(recipient.draw.publicKey, v.openingPublic as Hex, cid, {
+    header: { name: "piece.txt", type: "text/plain" }, content: te.encode(text), hint: { kind: "text", text: `from ${giver.handle}` },
+  });
+  return svc.postPiece(cid, await signed(giver, cid, "piece", { tag: b64(piece.tag), body: b64(piece.body) }));
+}
+
+const promiseOf = (p: Person) => svc.db.prepare("select * from promises where member_id = ? order by id desc limit 1").get(p.id!) as any;
+const circleState = (cid: string) => svc.circle(cid).state;
+
+// ---------- create and join ----------
+
+test("create: the host's promise is a hold invoice for the right amount and hold", async () => {
+  const host = await person("host");
+  const c = await makeCircle(host);
+  assert.ok(c.invoice && c.code);
+  const inv = await fiber.getInvoice(c.paymentHash!);
+  assert.equal(inv!.invoice.amount, PROMISE);
+  // Held until sealing closes, plus time for the hub to settle or cancel.
+  assert.ok(inv!.invoice.finalExpiryDeltaMs! >= 3 * DAY + HOUR);
+  assert.ok(inv!.invoice.finalExpiryDeltaMs! <= cfg.maxFinalExpiryDeltaMs);
+  assert.equal(promiseOf(host).state, "AWAITING_PAYMENT");
+  // The preimage is stored only encrypted, and is the one behind the invoice.
+  assert.equal(paymentHashOf(toHex(svc.atRest.open(promiseOf(host).preimage_enc))), c.paymentHash);
+  assert.equal(svc.view(c.cid).members[0].state, "PENDING");
+});
+
+test("create refuses bad dates, a forged signature and a stale time", async () => {
+  const host = await person("host");
+  await assert.rejects(makeCircle(host, { sealBy: clock + DAY + HOUR }), /24 hours after sign-ups/);
+  await assert.rejects(makeCircle(host, { opensAt: clock + 4 * DAY + HOUR }), /24 hours after sealing/);
+  await assert.rejects(makeCircle(host, { sealBy: clock + 12 * DAY, opensAt: clock + 14 * DAY }), /9 days/);
+  // Without a promise the hold limit doesn't apply.
+  await makeCircle(host, { sealBy: clock + 12 * DAY, opensAt: clock + 14 * DAY, promiseAmount: "0" });
+
+  const cid = cc.newCircleId(), other = await person("mallory");
+  const payload = { cid, name: "x", template: "exchange", settings: LOOP, promiseAmount: "0", joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 3 * DAY, host: keys(host) };
+  const forged = await signed(other, cid, "create", payload, { member: false });
+  await assert.rejects(svc.create(forged), /signature/);
+  await assert.rejects(svc.create(await signed(host, cid, "create", payload, { member: false, time: clock - 5 * 60_000 })), /2 minutes/);
+  // A signature for one action can't be replayed as another.
+  const s = await signed(host, cid, "join", payload, { member: false });
+  await assert.rejects(svc.create(s), /signature/);
+});
+
+test("join: a member is in once their promise is held; a duplicate key is refused", async () => {
+  const [host, ana] = [await person("host"), await person("ana")];
+  const c = await makeCircle(host);
+  await join(c.cid, ana);
+  assert.equal(svc.view(c.cid).members.find((m) => m.id === ana.id)!.state, "PENDING");
+  await pay(ana);
+  assert.equal(promiseOf(ana).state, "HELD");
+  assert.equal(svc.view(c.cid).members.find((m) => m.id === ana.id)!.state, "IN");
+  const copy = await person("ana2");
+  copy.ik = ana.ik;
+  await assert.rejects(join(c.cid, copy), /already in this circle/);
+  await assert.rejects(join(c.cid, { ...(await person("ana")) }), /already in this circle/);
+});
+
+test("a payment held too briefly for the circle goes straight back", async () => {
+  const [host, ana] = [await person("host"), await person("ana")];
+  const c = await makeCircle(host);
+  await join(c.cid, ana);
+  fiber.buyerPays(ana.paymentHash!, 2 * DAY);
+  await drain();
+  const p = promiseOf(ana);
+  assert.equal(p.state, "RETURNED");
+  assert.equal(p.release_reason, "hold_too_short");
+  assert.equal(svc.view(c.cid).members.find((m) => m.id === ana.id)!.state, "PENDING");
+});
+
+test("leaving before sign-ups close returns the promise", async () => {
+  const [host, ana] = [await person("host"), await person("ana")];
+  const c = await makeCircle(host);
+  await join(c.cid, ana);
+  await pay(host, ana);
+  await svc.leave(c.cid, await signed(ana, c.cid, "leave", {}));
+  await drain();
+  assert.equal(promiseOf(ana).state, "RETURNED");
+  assert.equal((await fiber.getInvoice(ana.paymentHash!))!.status, "Cancelled");
+  await assert.rejects(svc.leave(c.cid, await signed(host, c.cid, "leave", {})), /host can't leave/);
+});
+
+test("too few people: the circle is cancelled at sign-up close and every promise comes back", async () => {
+  const { c, ps } = await fullCircle(2);
+  const late = await person("late");
+  await join(c.cid, late); // never pays
+  await advance(DAY);
+  assert.equal(circleState(c.cid), "CANCELLED");
+  for (const p of ps) assert.equal(promiseOf(p).state, "RETURNED");
+  assert.equal(promiseOf(late).state, "ABANDONED");
+  assert.equal((await fiber.getInvoice(late.paymentHash!))!.status, "Cancelled");
+  await assert.rejects(join(c.cid, await person("later")), /closed/);
+});
+
