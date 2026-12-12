@@ -494,3 +494,35 @@ test("user errors carry a status", async () => {
   await assert.rejects(Promise.resolve().then(() => svc.circle("0x" + "00".repeat(16))), (e: unknown) => e instanceof UserError && e.status === 404);
 });
 
+// ---------- over HTTP ----------
+
+test("http: create, the join page, a signed join, and errors as status codes", async () => {
+  const { createApi } = await import("../src/api.ts");
+  const { Service } = await import("../src/service.ts");
+  const server = createApi(new Service(svc.db, fiber, cfg), quiet, svc).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (p: string, body: unknown) => fetch(base + p, { method: "POST", body: JSON.stringify(body) });
+  try {
+    const host = await person("host"), ana = await person("ana");
+    const cid = cc.newCircleId();
+    const payload = { cid, name: "Zines", template: "exchange", settings: LOOP, promiseAmount: "0", joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 4 * DAY, host: keys(host) };
+    const made = await post("/circles", await signed(host, cid, "create", payload, { member: false }));
+    assert.equal(made.status, 200);
+    const { code } = await made.json();
+    const page = await (await fetch(`${base}/circles/c/${code}`)).json();
+    assert.equal(page.name, "Zines");
+    assert.equal(page.host, "host");
+    const bad = await signed(ana, cid, "join", keys(ana), { member: false });
+    bad.sig = "0x" + "11".repeat(64);
+    assert.equal((await post(`/circles/${cid}/join`, bad)).status, 401);
+    assert.equal((await post(`/circles/${cid}/join`, await signed(ana, cid, "join", keys(ana), { member: false }))).status, 200);
+    const view = await (await fetch(`${base}/circles/${cid}`)).json();
+    assert.deepEqual(view.members.map((m: { handle: string; state: string }) => [m.handle, m.state]), [["host", "IN"], ["ana", "IN"]]);
+    assert.equal((await fetch(`${base}/circles/${cid}/bodies/${"00".repeat(32)}`)).status, 404);
+    assert.equal((await fetch(`${base}/circles/${cid}/opening`)).status, 403);
+  } finally {
+    server.close();
+  }
+});
+
