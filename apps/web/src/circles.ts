@@ -1,0 +1,281 @@
+// This device's circles: loaded once, ticked every 5 s while the app is open (the draw needs
+// every phone to take its turn), and announced to whichever page is showing when they change.
+import { ApiError, CIRCLE_KEYS, type CircleSettingsView, type CircleView, Deliverer, Member } from "../../../packages/client/src/index.ts";
+import { ckb, dayTime, message } from "./dom.ts";
+import { api, CURRENCY, invoicer, memberOpts, payer, store, syncClock } from "./env.ts";
+
+const members = new Map<string, Promise<Member>>();
+const views = new Map<string, CircleView>();
+const sigs = new Map<string, string>();
+const errors = new Map<string, string>();
+/** Circles this device knows but the hub doesn't (a test server that started over). */
+const gone = new Set<string>();
+const listeners = new Set<() => void>();
+
+export async function myCids(): Promise<string[]> {
+  const keys = await store.keys("circle/");
+  const out = keys.map((k) => k.slice("circle/".length));
+  // Newest first.
+  const made = await Promise.all(out.map(async (cid) => (await store.get<{ createdAt: number }>(CIRCLE_KEYS.circle(cid)))?.createdAt ?? 0));
+  return out.map((cid, i) => ({ cid, t: made[i] })).sort((a, b) => b.t - a.t).map((x) => x.cid);
+}
+
+export function memberFor(cid: string): Promise<Member> {
+  let p = members.get(cid);
+  if (!p) {
+    p = Member.load(api, store, payer(), cid, memberOpts());
+    p.catch((e) => {
+      members.delete(cid);
+      if (e instanceof ApiError && e.status === 404) gone.add(cid);
+    });
+    members.set(cid, p);
+  }
+  return p;
+}
+
+/** After creating or joining: the Member is already in hand. */
+export function adopt(m: Member) {
+  members.set(m.cid, Promise.resolve(m));
+  gone.delete(m.cid);
+}
+
+export const lastView = (cid: string) => views.get(cid) ?? null;
+export const lastError = (cid: string) => errors.get(cid) ?? null;
+export const isGone = (cid: string) => gone.has(cid);
+
+export function onChange(fn: () => void) {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
+
+let running: Promise<void> | null = null;
+/** Does what this device owes each circle, then reads each one again. Runs one at a time. */
+export function tickAll(): Promise<void> {
+  running ??= (async () => {
+    let changed = false;
+    try {
+      await syncClock();
+      for (const cid of await myCids()) {
+        if (gone.has(cid)) continue;
+        try {
+          const m = await memberFor(cid);
+          // A step this device owes can fail (a payment, say) while the circle moves on: show
+          // where the circle is either way, and keep the step's error to retry next time.
+          let stepError: unknown = null;
+          if (views.get(cid)?.state !== "CANCELLED") await m.tick().catch((e) => { stepError = e; });
+          const v = await m.view();
+          views.set(cid, v);
+          const sig = JSON.stringify(v);
+          if (sig !== sigs.get(cid)) { sigs.set(cid, sig); changed = true; }
+          if (stepError) throw stepError;
+          if (errors.delete(cid)) changed = true;
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 404) gone.add(cid);
+          const was = errors.get(cid);
+          errors.set(cid, message(e));
+          if (was !== message(e)) changed = true;
+        }
+      }
+    } finally {
+      running = null;
+    }
+    if (changed) for (const fn of listeners) fn();
+  })();
+  return running;
+}
+
+let timer = 0;
+export function startTicker() {
+  if (timer) return;
+  void tickAll();
+  timer = setInterval(() => void tickAll(), 5000) as unknown as number;
+}
+
+export async function forget(cid: string) {
+  await store.delete(CIRCLE_KEYS.circle(cid));
+  members.delete(cid);
+  views.delete(cid);
+  gone.delete(cid);
+}
+
+// ---------- what circles are ----------
+
+export type TemplateId = "exchange" | "gifts" | "feedback" | "letters" | "own";
+type Settings = Omit<CircleSettingsView, "honoree">;
+export interface Template { id: TemplateId; name: string; line: string; placeholder: string; promise: number; settings: Settings }
+
+export const TEMPLATES: Template[] = [
+  { id: "exchange", name: "Creative exchange", line: "Fic, art, zines or playlists, made for someone in a hidden loop.", placeholder: "Winter fic and art exchange", promise: 50,
+    settings: { who: "loop", ask: "card", seal: ["write", "file", "link"], miss: "backup", names: "reveal" } },
+  { id: "gifts", name: "Gift draw", line: "A classic draw for family, friends or the office.", placeholder: "Family gift draw", promise: 20,
+    settings: { who: "loop", ask: "card", seal: ["write", "file", "link"], miss: "backup", names: "reveal" } },
+  { id: "feedback", name: "Feedback round", line: "Everyone reviews someone else's work. Nobody sees other reviews first.", placeholder: "Studio crit, week 13", promise: 20,
+    settings: { who: "loop", ask: "host", seal: ["write"], miss: "pot", names: "never" } },
+  { id: "letters", name: "Letters for someone", line: "Everyone writes to one person. Opened on the day.", placeholder: "Letters for Dami", promise: 0,
+    settings: { who: "one", ask: "host", seal: ["write", "file"], miss: "none", names: "reveal" } },
+  { id: "own", name: "Make your own", line: "Start blank and choose every setting.", placeholder: "Our circle", promise: 0,
+    settings: { who: "loop", ask: "host", seal: ["write"], miss: "none", names: "reveal" } },
+];
+export const LATER_TEMPLATES = [
+  { id: "questions", name: "Party questions", line: "Each person gets a question from a secret asker." },
+  { id: "capsule", name: "Prediction capsule", line: "Everyone answers the same question. Opens on a far-off date." },
+];
+export const template = (id: string) => TEMPLATES.find((t) => t.id === id) ?? TEMPLATES[TEMPLATES.length - 1];
+
+/** What a made thing is called in this kind of circle. */
+export function pieceWord(v: Pick<CircleView, "template" | "settings">) {
+  if (v.settings.who === "one") return "letter";
+  if (v.template === "feedback") return "review";
+  if (v.template === "gifts" || v.template === "exchange") return "gift";
+  return "piece";
+}
+
+export const LABELS = {
+  who: { loop: "Each makes for the next, in a hidden loop", one: "Everyone makes for one person" },
+  ask: { card: "Their request card", host: "The host's prompt" },
+  seal: { write: "Writing", file: "Picture or file", link: "Link" },
+  miss: { backup: "A backup maker steps in", pot: "Their promise goes to the group pot", none: "Nothing happens" },
+  names: { reveal: "Shown when it opens", never: "Never shown" },
+} as const;
+
+/** The stage strip: where this circle is. */
+export function stages(v: CircleView) {
+  const letters = v.settings.who === "one";
+  const names = letters ? ["Join", "Write", "Opens"] : ["Join", "Draw", "Make and seal", "Opens"];
+  const at: Record<string, number> = letters
+    ? { OPEN: 0, DRAWING: 1, MAKING: 1, BACKUP: 1, WAITING: 2, OPENED: 3, CANCELLED: -1 }
+    : { OPEN: 0, DRAWING: 1, MAKING: 2, BACKUP: 2, WAITING: 3, OPENED: 4, CANCELLED: -1 };
+  return { names, now: at[v.state] ?? 0 };
+}
+
+/** The moment this circle moves on by itself, if it's waiting on the clock. */
+export function nextMoment(v: CircleView): { at: number; what: string } | null {
+  if (v.state === "OPEN") return { at: v.joinBy, what: "Sign-ups close" };
+  if (v.state === "MAKING" || v.state === "DRAWING") return { at: v.sealBy, what: "Sealing closes" };
+  if (v.state === "BACKUP" || v.state === "WAITING") return { at: v.opensAt, what: "Opens" };
+  return null;
+}
+
+export const me = (m: Member, v: CircleView) => v.members.find((x) => x.id === m.memberId);
+export const isHost = (m: Member, v: CircleView) => v.hostMemberId === m.memberId;
+export const inCircle = (v: CircleView) => v.members.filter((x) => x.state === "IN");
+export const honoreeOf = (v: CircleView) => v.members.find((x) => x.role === "honoree")?.handle ?? v.settings.honoree ?? "them";
+
+/**
+ * Who's making something. The person a letters circle is for only learns how many are writing and
+ * how many have sealed, until it opens: `names` is null for them.
+ */
+export function writersOf(v: CircleView): { count: number; sealed: number; names: string[] | null } {
+  if (v.hidden) return { count: v.hidden.writers, sealed: v.hidden.sealed, names: null };
+  const w = inCircle(v).filter((x) => x.role === "member");
+  return { count: w.length, sealed: w.filter((x) => x.sealed).length, names: w.map((x) => x.handle) };
+}
+
+/** What this circle needs from you next, for the home page and the circle card. */
+export function nextStep(m: Member, v: CircleView): { title: string; detail: string } | null {
+  const you = me(m, v);
+  const word = pieceWord(v);
+  if (!you || you.state === "LEFT" || you.state === "REMOVED") return null;
+  if (v.state === "OPEN") {
+    if (v.promise?.state === "AWAITING_PAYMENT") return { title: "Finish setting aside your promise", detail: `${ckb(v.promise.amount)}, back by itself` };
+    if (m.role === "member" && v.settings.who === "loop" && v.settings.ask === "card" && !m.card.trim()) return { title: "Fill in your request card", detail: `Sign-ups close ${dayTime(v.joinBy)}` };
+    if (isHost(m, v)) return { title: "Invite your people", detail: `${writersOf(v).count} in so far. Sign-ups close ${dayTime(v.joinBy)}` };
+    return null;
+  }
+  if (v.state === "DRAWING") return { title: "The hat is being shuffled", detail: "Your phone takes its turn while the app is open" };
+  if (v.state === "MAKING" && m.role === "member" && !you.sealed)
+    return { title: v.settings.who === "one" ? `Write your letter for ${honoreeOf(v)}` : `Make your ${word} for your person`, detail: `Due ${dayTime(v.sealBy)}` };
+  if (v.state === "BACKUP" && v.settings.miss === "backup" && (you.sealed || isHost(m, v))) return { title: "A piece is missing. Step in?", detail: "A backup maker is paid on delivery" };
+  if (v.state === "OPENED" && !opened(v.cid)) return { title: "It's open", detail: "Break the seal" };
+  return null;
+}
+
+/** One line on where a circle is, for its card. */
+export function status(v: CircleView) {
+  const { count: n, sealed } = writersOf(v);
+  switch (v.state) {
+    case "OPEN": return v.settings.who === "one" ? `${n} writing` : `${n} in`;
+    case "DRAWING": return "Shuffling the hat";
+    case "MAKING": return `${sealed} of ${n} sealed`;
+    case "BACKUP": return "Backups being made";
+    case "WAITING": return sealed === n ? "All sealed" : "Sealing closed";
+    case "OPENED": return "Opened";
+    default: return "Cancelled";
+  }
+}
+
+const OPENED_KEY = (cid: string) => `handover.opened.${cid}`;
+export const opened = (cid: string) => localStorage.getItem(OPENED_KEY(cid)) === "1";
+export const markOpened = (cid: string) => localStorage.setItem(OPENED_KEY(cid), "1");
+
+// ---------- pieces as bytes ----------
+
+const te = new TextEncoder(), td = new TextDecoder();
+export const MAX_FILE = 10 * 1024 * 1024;
+export type Draft = { mode: "write" | "file" | "link"; title: string; text: string; link: string; file: File | null; hint: string };
+export const emptyDraft = (mode: Draft["mode"] = "write"): Draft => ({ mode, title: "", text: "", link: "", file: null, hint: "" });
+
+export function draftReady(d: Draft) {
+  if (d.mode === "write") return d.text.trim().length >= 20;
+  if (d.mode === "link") return /^https?:\/\/\S+\.\S+/.test(d.link.trim());
+  return !!d.file && d.file.size <= MAX_FILE;
+}
+
+export async function draftPiece(d: Draft): Promise<{ content: Uint8Array; name?: string; type: string }> {
+  const name = d.title.trim() || undefined;
+  if (d.mode === "write") return { content: te.encode(d.text), name, type: "text/plain" };
+  if (d.mode === "link") return { content: te.encode(d.link.trim()), name, type: "text/uri-list" };
+  const f = d.file!;
+  if (f.size > MAX_FILE) throw new Error("Files can be up to 10 MB.");
+  return { content: new Uint8Array(await f.arrayBuffer()), name: name ?? f.name, type: f.type || "application/octet-stream" };
+}
+
+export const textOf = (b: Uint8Array) => td.decode(b);
+export function safeLink(b: Uint8Array): string | null {
+  const t = td.decode(b).trim();
+  try {
+    const u = new URL(t);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- your record (§4.10.5) ----------
+
+/**
+ * Memberships on this device whose piece was sealed on time, each with the hub's signed statement.
+ * A statement is fetched once a circle has opened, then kept with the membership.
+ */
+export async function myRecord(): Promise<Member[]> {
+  const out: Member[] = [];
+  for (const cid of await myCids()) {
+    if (gone.has(cid)) continue;
+    try {
+      const m = await memberFor(cid);
+      if (m.role !== "member") continue;
+      if (!m.showedUpStatement) {
+        const v = views.get(cid) ?? (await m.view());
+        if (v.state !== "OPENED" || !me(m, v)?.sealed) continue;
+        await m.showedUp();
+      }
+      out.push(m);
+    } catch { /* a circle that can't be read now doesn't count yet */ }
+  }
+  return out;
+}
+
+// ---------- your maker account ----------
+
+/**
+ * The maker account on this device, which a backup is paid into. A member taking a paid backup
+ * without one gets one made under their circle name.
+ */
+export async function myMaker(make: false): Promise<Deliverer | null>;
+export async function myMaker(make: true, handle: string): Promise<Deliverer>;
+export async function myMaker(make: boolean, handle?: string): Promise<Deliverer | null> {
+  const keys = await store.keys("deliverer/");
+  if (keys.length) return Deliverer.load(api, store, invoicer(), keys[0].slice("deliverer/".length), { currency: CURRENCY });
+  if (!make) return null;
+  return Deliverer.create(api, store, invoicer(), { handle: handle!, displayName: handle! }, { currency: CURRENCY });
+}
