@@ -221,6 +221,23 @@ textarea.in { min-height: 130px; resize: vertical; line-height: 1.5; }
 .qr-big { width: min(420px, 100%, 58vh); margin: 0 auto; }
 .iconbtn { width: 44px; min-height: 44px; padding: 0; }
 
+/* ---------- home ---------- */
+.next { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 22px; align-items: center; padding: 22px; margin-bottom: 22px; }
+.next .mini { background: radial-gradient(ellipse 62% 58% at 50% 50%, var(--glow), transparent) var(--band); border-radius: 18px; height: 200px; }
+.next h2 { margin: 8px 0 8px; }
+.invite { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 16px 20px; margin-bottom: 14px; background: var(--gold-bg); color: var(--ink); border-radius: var(--r); }
+.invite p { flex: 1 1 260px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 18px; }
+.cc { display: flex; flex-direction: column; text-align: left; padding: 16px; gap: 12px; transition: transform .15s; color: var(--ink); text-decoration: none; }
+.cc:hover { transform: translateY(-2px); }
+.cc .mini { background: radial-gradient(ellipse 62% 58% at 50% 50%, var(--glow), transparent) var(--band); border-radius: 18px; height: 150px; }
+.cc .st { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; color: var(--muted); }
+.mini svg { overflow: visible; display: block; width: 100%; height: 100%; }
+.welcome { align-items: center; margin-top: 22px; }
+.welcome h1 { font-size: clamp(34px, 4.6vw, 56px); }
+.shelfart { height: 180px; border-radius: 18px; overflow: hidden; background: radial-gradient(ellipse 62% 58% at 50% 50%, var(--glow), transparent) var(--band); }
+.mini { overflow: hidden; }
+
 /* sheet (dialog) and toast */
 .scrim { position: fixed; inset: 0; z-index: 80; background: var(--scrim); display: grid; place-items: center; padding: 16px; }
 .dialog { width: min(560px, 100%); max-height: 90vh; overflow: auto; padding: 26px; display: grid; gap: 14px; }
