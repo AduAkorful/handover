@@ -198,3 +198,466 @@ export interface PayoutRow {
 export const promiseHoldMs = (cfg: Pick<HubConfig, "releaseMarginMs" | "holdSlackMs">, sealBy: number, now: number) =>
   sealBy - now + cfg.releaseMarginMs + HOLD_AUTO_FAIL_MS + cfg.holdSlackMs;
 
+// ---------- secrets at rest ----------
+
+/** AES-256-GCM under the hub's at-rest key, for promise preimages and the opening key. */
+export class AtRest {
+  private key: Uint8Array;
+  constructor(key: Uint8Array) {
+    if (key.length !== 32) throw new Error("at-rest key must be 32 bytes");
+    this.key = key;
+  }
+  seal(data: Uint8Array): string {
+    const iv = randomBytes(12);
+    const c = createCipheriv("aes-256-gcm", this.key, iv);
+    const ct = Buffer.concat([c.update(data), c.final()]);
+    return Buffer.concat([iv, ct, c.getAuthTag()]).toString("base64");
+  }
+  open(sealed: string): Uint8Array {
+    const b = Buffer.from(sealed, "base64");
+    const d = createDecipheriv("aes-256-gcm", this.key, b.subarray(0, 12));
+    d.setAuthTag(b.subarray(b.length - 16));
+    return Buffer.concat([d.update(b.subarray(12, b.length - 16)), d.final()]);
+  }
+}
+
+// ---------- the service ----------
+
+export class CircleService {
+  readonly db: Db;
+  readonly fiber: FiberClient;
+  readonly cfg: HubConfig;
+  readonly atRest: AtRest;
+  /** Called after a promise changes, so the driver can step it at once. */
+  onPromise: (promiseId: number) => void = () => {};
+  /** Called after a circle changes. */
+  onCircle: (circleId: number) => void = () => {};
+  now: () => number = Date.now;
+
+  /** The pay-on-delivery engine, for backups (§4.8). */
+  readonly requests: Service | null;
+  /** The hub's Ed25519 key, for showed-up statements (§4.9.6). */
+  readonly hubKey: KeyPair | null;
+
+  /** Where this hub's draw records go, for apps to check them; null when they stay offchain. */
+  readonly chain: HatChain | null;
+
+  constructor(db: Db, fiber: FiberClient, cfg: HubConfig, atRest: AtRest, opts: { requests?: Service; hubKey?: KeyPair; chain?: HatChain | null } = {}) {
+    this.db = db;
+    this.fiber = fiber;
+    this.cfg = cfg;
+    this.atRest = atRest;
+    this.requests = opts.requests ?? null;
+    this.hubKey = opts.hubKey ?? null;
+    this.chain = opts.chain ?? null;
+  }
+
+  // ---------- helpers ----------
+
+  /**
+   * The showed-up statements a joining member presents (§4.10.6). Counted: distinct circles from
+   * this hub that had at least 4 members and a promise above zero, reached OPENED, and weren't
+   * hosted by the presenter. Each comes with a signature by that membership's IVK over this circle
+   * and the new IK, so a statement can't be lent to someone else.
+   */
+  private async checkRecord(c: CircleRow, newIk: Hex, list: unknown) {
+    if (!this.hubKey) return { olds: [] as number[] };
+    if (!Array.isArray(list) || list.length > MAX_RECORD_STATEMENTS) throw new UserError(`record is a list of at most ${MAX_RECORD_STATEMENTS} statements`);
+    const counted = new Set<number>();
+    const olds: number[] = [];
+    for (const r of list as { statement?: ShowedUp; sig?: unknown }[]) {
+      const st = r?.statement;
+      if (!st || typeof st !== "object" || typeof r.sig !== "string" || !SIG.test(r.sig)) throw new UserError("each record entry is a statement and a signature");
+      if (String(st.hubPublicKey).toLowerCase() !== this.hubKey.publicKey.toLowerCase()) continue; // another hub's: not counted
+      if (!(await verifyShowedUp(st, this.hubKey.publicKey)).ok) throw new UserError("a statement in your record doesn't verify", 400);
+      const old = this.db.prepare("select * from circles where cid = ?").get(String(st.circleId).toLowerCase()) as CircleRow | undefined;
+      if (!old) continue;
+      const om = this.db.prepare("select * from members where circle_id = ? and ik = ?").get(old.id, st.ik) as MemberRow | undefined;
+      if (!om) continue;
+      if (!(await verify(om.ivk, recordMessage({ circleId: c.cid, ik: newIk }), r.sig))) throw new UserError("a record signature doesn't verify", 401);
+      if (old.id === c.id || counted.has(old.id)) continue;
+      if (old.state !== "OPENED" || BigInt(old.promise_amount) === 0n || old.host_member_id === om.id) continue;
+      const n = this.db.prepare("select count(*) n from members where circle_id = ? and role = 'member' and state = 'IN'").get(old.id) as { n: number };
+      if (n.n < RECORD_MIN_MEMBERS) continue;
+      counted.add(old.id);
+      olds.push(om.id);
+    }
+    return { olds };
+  }
+
+  /** What a member received, so what they may shelve or thank for: one piece in a loop; every letter for the honoree. */
+  private piecesReceived(c: CircleRow, m: MemberRow) {
+    if (this.settingsOf(c).who === "loop") return m.role === "member" ? 1 : 0;
+    if (m.role !== "honoree") return 0;
+    return (this.db.prepare("select count(*) n from pieces where circle_id = ?").get(c.id) as { n: number }).n;
+  }
+
+  /** The largest piece bucket in the circle: the largest sealed piece or volunteer backup, or a delivered backup with room for a header. */
+  private shelfBucket(c: CircleRow) {
+    const piece = this.db.prepare(
+      `select max(b.size) n from blobs b where b.id in (select body_blob_id from pieces where circle_id = ?)
+       or b.id in (select volunteer_body_blob_id from waiting where circle_id = ?)`,
+    ).get(c.id, c.id) as { n: number | null };
+    const backup = this.db.prepare(
+      `select max(b.size) n from waiting w join requests r on r.id = w.request_id join blobs b on b.id = r.deliverable_blob_id
+       where w.circle_id = ? and w.state = 'DELIVERED'`,
+    ).get(c.id) as { n: number | null };
+    const fit = (n: number) => PIECE_BUCKETS.find((b) => b >= n) ?? PIECE_BUCKETS[PIECE_BUCKETS.length - 1];
+    return Math.max(piece.n ?? PIECE_BUCKETS[0], backup.n == null ? 0 : fit(backup.n + SHELF_HEADER_SLACK));
+  }
+
+  private latestPromise(memberId: number, circleId?: number): PromiseRow | undefined {
+    const r = this.db.prepare("select * from promises where member_id = ? order by id desc limit 1").get(memberId) as PromiseRow | undefined;
+    return circleId == null || r?.circle_id === circleId ? r : undefined;
+  }
+
+  /** A kept promise goes on whole, to the backup maker, the person waiting or the pot (D8: no fee on misses). Half a promise pays half; none pays nothing. */
+  private noticeAmount(w: WaitingRow) {
+    if (w.promise_id == null) return 0n;
+    return BigInt((this.db.prepare("select amount from promises where id = ?").get(w.promise_id) as { amount: string }).amount);
+  }
+
+  /** Members in the draw who put down no promise and sealed nothing, beyond the unpaid notices already up. */
+  private unpaidMissLeft(c: CircleRow) {
+    const missed = this.db.prepare(
+      `select count(*) n from members m where m.circle_id = ? and m.state = 'IN' and m.role = 'member' and m.share_bps = 0
+       and not exists (select 1 from pieces p where p.circle_id = m.circle_id and p.member_id = m.id)`,
+    ).get(c.id) as { n: number };
+    const up = this.db.prepare("select count(*) n from waiting where circle_id = ? and promise_id is null").get(c.id) as { n: number };
+    return missed.n > up.n;
+  }
+
+  private volunteerPiece(w: WaitingRow) {
+    if (!w.volunteer_tag || w.volunteer_body_blob_id == null) return null;
+    const b = this.db.prepare("select sha256 from blobs where id = ?").get(w.volunteer_body_blob_id) as { sha256: string };
+    return { tag: Buffer.from(w.volunteer_tag).toString("base64"), body: b.sha256 };
+  }
+
+  /** A member may make a backup if their piece is sealed or they host, and it isn't their own notice. */
+  private async backupMember(c: CircleRow, s: Signed, w: WaitingRow, action: string) {
+    const m = await this.signer(c, s, action);
+    const sealed = this.db.prepare("select 1 from pieces where circle_id = ? and member_id = ?").get(c.id, m.id);
+    if (m.role !== "member" || m.state !== "IN" || !(sealed || m.id === c.host_member_id))
+      throw new UserError("backups can be taken by members whose piece is sealed, the host, and makers on call", 403);
+    if (m.id === w.member_id) throw new UserError("you can't make your own backup", 403);
+    return m;
+  }
+
+  private circlePayout(waitingId: number) {
+    const po = this.db.prepare("select id, state, amount from payouts where waiting_id = ? order by id desc limit 1").get(waitingId) as { id: number; state: string; amount: string } | undefined;
+    return po ?? null;
+  }
+
+  /** An invoice the hub pays from its own balance: exactly `amount`, in CKB, not expiring soon, never paid before. */
+  private async checkInvoice(raw: unknown, amount: bigint) {
+    if (typeof raw !== "string" || !raw) throw new UserError("invoice is required");
+    let inv;
+    try {
+      inv = await this.fiber.parseInvoice(raw);
+    } catch {
+      throw new UserError("invoice is not a valid Fiber invoice");
+    }
+    if (inv.currency !== this.cfg.currency) throw new UserError(`invoice must be in ${this.cfg.currency}`);
+    if (inv.udtTypeScript != null) throw new UserError("invoice must be in CKB");
+    if (inv.amount !== amount) throw new UserError(`invoice amount must be ${amount}`);
+    // An invoice's expiry is the payee node's own clock, never the circles' (a test clock can run ahead of it).
+    if (inv.expirySec != null && inv.timestampMs + inv.expirySec * 1000 < Date.now() + 10 * 60_000) throw new UserError("invoice expires too soon");
+    if ((inv.finalExpiryDeltaMs ?? 0) > this.cfg.maxFinalExpiryDeltaMs) throw new UserError("invoice asks to hold the payment too long");
+    if (this.db.prepare("select 1 from payouts where payment_hash = ?").get(inv.paymentHash)) throw new UserError("that invoice was used before", 409);
+    return { address: raw, paymentHash: inv.paymentHash };
+  }
+
+  private insertPayout(circleId: number, kind: "waiting" | "pot", waitingId: number | null, invoice: { address: string; paymentHash: Hex }, amount: bigint) {
+    const r = this.db.prepare(
+      `insert into payouts (circle_id, kind, waiting_id, invoice, payment_hash, amount, state, created_at) values (?, ?, ?, ?, ?, ?, 'SENDING', ?)`,
+    ).run(circleId, kind, waitingId, invoice.address, invoice.paymentHash, amount.toString(), this.now());
+    noteCircle(this.db, circleId, this.circleState(circleId), "api", { payout: Number(r.lastInsertRowid), kind, amount: amount.toString() });
+    return Number(r.lastInsertRowid);
+  }
+
+  private circleState(id: number) {
+    return (this.db.prepare("select state from circles where id = ?").get(id) as { state: CircleState }).state;
+  }
+
+  /** Like checkSigned, for a second key over the same payload and time (a maker's deliverer key). */
+  private async checkSignedBy(s: Signed, cid: string, action: string, key: Hex, sig: unknown) {
+    if (typeof s?.payload !== "string" || !Number.isSafeInteger(s.time) || Math.abs(this.now() - s.time) > MAX_TIME_SKEW_MS) throw new UserError("not signed", 401);
+    if (typeof sig !== "string" || !SIG.test(sig)) throw new UserError("makerSig is required", 401);
+    const msg = await actionMessage({ circleId: cid, action, body: new TextEncoder().encode(s.payload), time: s.time });
+    if (!(await verify(key, msg, sig))) throw new UserError("makerSig doesn't verify", 401);
+  }
+
+  circle(cid: string): CircleRow {
+    const c = this.db.prepare("select * from circles where cid = ?").get(String(cid).toLowerCase()) as CircleRow | undefined;
+    if (!c) throw new UserError("no such circle", 404);
+    return c;
+  }
+
+  member(id: number): MemberRow {
+    const m = this.db.prepare("select * from members where id = ?").get(id) as MemberRow | undefined;
+    if (!m) throw new UserError("no such member", 404);
+    return m;
+  }
+
+  settingsOf(c: CircleRow): CircleSettings & { honoree?: string; honoreeCode?: string } {
+    return JSON.parse(c.settings);
+  }
+
+  private publicSettings(c: CircleRow) {
+    const { honoreeCode: _, ...rest } = this.settingsOf(c);
+    return rest;
+  }
+
+  private checkNewMember(p: any) {
+    if (!p || typeof p !== "object") throw new UserError("member keys are required");
+    const handle = String(p.handle ?? "");
+    if (!HANDLE.test(handle)) throw new UserError("handle must be 2-24 of a-z, 0-9, _");
+    for (const k of ["ik", "ivk"] as const) if (!KEY.test(p[k] ?? "")) throw new UserError(`${k} must be a 32-byte hex key`);
+    if (p.ik === p.ivk) throw new UserError("ik and ivk must differ");
+    return { handle, ik: p.ik as Hex, ivk: p.ivk as Hex };
+  }
+
+  private insertMember(circleId: number, role: "member" | "honoree", m: { handle: string; ik: Hex; ivk: Hex }, now: number) {
+    try {
+      const r = this.db.prepare("insert into members (circle_id, role, handle, ik, ivk, state, created_at) values (?, ?, ?, ?, ?, 'PENDING', ?)")
+        .run(circleId, role, m.handle, m.ik, m.ivk, now);
+      return Number(r.lastInsertRowid);
+    } catch (e) {
+      if (/UNIQUE/.test(String(e))) throw new UserError("that handle or key is already in this circle", 409);
+      throw e;
+    }
+  }
+
+  /** Makes the member's promise, or lets them in at once when there is none. */
+  private async promiseFor(circleId: number, memberId: number, amount: bigint, sealBy: number, now: number) {
+    if (amount === 0n) {
+      this.db.prepare("update members set state = 'IN', joined_at = ? where id = ? and state = 'PENDING'").run(now, memberId);
+      return { invoice: null, invoiceExpiresAt: null, amount: "0" };
+    }
+    const preimage = randomBytes(32);
+    const paymentHash = paymentHashOf(toHex(preimage)) as Hex;
+    const promiseId = tx(this.db, () => {
+      const r = this.db.prepare(
+        `insert into promises (circle_id, member_id, payment_hash, preimage_enc, amount, state, created_at)
+         values (?, ?, ?, ?, ?, 'CREATED', ?)`,
+      ).run(circleId, memberId, paymentHash, this.atRest.seal(preimage), amount.toString(), now);
+      const id = Number(r.lastInsertRowid);
+      recordCreated(this.db, "promise", id, "CREATED", "api", { member: memberId });
+      return id;
+    });
+    const inv = await this.fiber.newHoldInvoice({
+      amount, currency: this.cfg.currency, paymentHash, expirySec: this.cfg.invoiceExpirySec,
+      description: "Sealed circle promise", finalExpiryDeltaMs: promiseHoldMs(this.cfg, sealBy, now),
+    });
+    const expiresAt = inv.invoice.timestampMs + (inv.invoice.expirySec ?? this.cfg.invoiceExpirySec) * 1000;
+    movePromise(this.db, promiseId, "CREATED", "AWAITING_PAYMENT", "api", { invoice: inv.address }, { hub_invoice: inv.address, invoice_expires_at: expiresAt });
+    this.onPromise(promiseId);
+    return { invoice: inv.address, invoiceExpiresAt: expiresAt, amount: amount.toString(), paymentHash };
+  }
+
+  private checkDates(st: CircleSettings, promise: bigint, now: number, joinBy: number, sealBy: number, opensAt: number) {
+    for (const [k, v] of [["joinBy", joinBy], ["sealBy", sealBy], ["opensAt", opensAt]] as const)
+      if (!Number.isSafeInteger(v)) throw new UserError(`${k} must be a time in ms`);
+    if (joinBy <= now + 60_000) throw new UserError("sign-ups must stay open for at least a minute");
+    // The draw has up to 24 hours between sign-ups closing and sealing closing.
+    const drawRoom = st.who === "loop" ? DRAW_TIMEOUT_MS : 0;
+    if (sealBy < joinBy + drawRoom) throw new UserError(st.who === "loop" ? "sealing must close at least 24 hours after sign-ups" : "sealing can't close before sign-ups");
+    const gap = st.miss === "backup" ? 24 * HOUR : HOUR;
+    if (opensAt < sealBy + gap) throw new UserError(`the opening must be at least ${gap / HOUR} hour${gap > HOUR ? "s" : ""} after sealing closes`);
+    if (promise > 0n && promiseHoldMs(this.cfg, sealBy, now) > this.cfg.maxFinalExpiryDeltaMs)
+      throw new UserError("with a promise, sealing must close within about 9 days, the longest a promise can be held");
+  }
+
+  private async checkSigned(s: Signed, cid: string, action: string, ivk: Hex) {
+    if (typeof s?.payload !== "string") throw new UserError("payload (a JSON string) is required");
+    if (!Number.isSafeInteger(s.time) || Math.abs(this.now() - s.time) > MAX_TIME_SKEW_MS) throw new UserError("time is missing or more than 2 minutes off", 401);
+    if (!SIG.test(s.sig ?? "") || !CID.test(String(cid).toLowerCase())) throw new UserError("not signed", 401);
+    const msg = await actionMessage({ circleId: cid, action, body: new TextEncoder().encode(s.payload), time: s.time });
+    if (!(await verify(ivk, msg, s.sig))) throw new UserError("signature doesn't verify", 401);
+  }
+
+  /** Checks a member's signed action and returns the member. */
+  private async signer(c: CircleRow, s: Signed, action: string): Promise<MemberRow> {
+    if (!Number.isSafeInteger(s?.member)) throw new UserError("member is required", 401);
+    const m = this.member(s.member!);
+    if (m.circle_id !== c.id) throw new UserError("not a member of this circle", 403);
+    await this.checkSigned(s, c.cid, action, m.ivk);
+    if (m.state === "LEFT" || m.state === "REMOVED") throw new UserError("you're no longer in this circle", 403);
+    return m;
+  }
+
+  private async hostAction(cid: string, s: Signed, action: string, fn: (c: CircleRow) => void) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, action);
+    if (m.id !== c.host_member_id) throw new UserError("only the host can do that", 403);
+    tx(this.db, () => fn(this.circle(cid)));
+    this.onCircle(c.id);
+    return { ok: true };
+  }
+
+  private hostIn(c: CircleRow) {
+    const h = this.db.prepare("select state from members where id = ?").get(c.host_member_id) as { state: string } | undefined;
+    return h?.state === "IN";
+  }
+
+  /** Members in the current draw. */
+  private drawMembers(c: CircleRow): MemberRow[] {
+    return this.db.prepare("select * from members where circle_id = ? and state = 'IN' and role = 'member' order by id").all(c.id) as unknown as MemberRow[];
+  }
+
+  private inDraw(c: CircleRow, memberId: number) {
+    return this.drawMembers(c).some((m) => m.id === memberId);
+  }
+
+  private shufflerIds(c: CircleRow): number[] {
+    return c.shufflers ? JSON.parse(c.shufflers) : [];
+  }
+
+  /** The list shuffler j starts from: every onion (in member-id order), or round j−1's output. */
+  private roundInput(c: CircleRow, j: number) {
+    const shufflers = this.shufflerIds(c);
+    if (c.state !== "DRAWING") throw new UserError("no draw is running", 409);
+    if (!Number.isInteger(j) || j < 0 || j >= shufflers.length) throw new UserError("no such round", 404);
+    let input: Uint8Array[];
+    if (j === 0) {
+      const n = this.drawMembers(c).length;
+      const rows = this.db.prepare("select blob from onions where circle_id = ? and attempt = ? order by member_id").all(c.id, c.draw_attempt) as { blob: Uint8Array }[];
+      if (rows.length !== n) throw new UserError("not every member has posted an onion yet", 409);
+      input = rows.map((r) => new Uint8Array(r.blob));
+    } else {
+      const prev = this.roundList(c, j - 1);
+      if (!prev) throw new UserError(`round ${j - 1} isn't posted yet`, 409);
+      input = prev;
+    }
+    return { input, k: shufflers.length };
+  }
+
+  private roundList(c: CircleRow, j: number): Uint8Array[] | null {
+    const r = this.db.prepare("select list from rounds where circle_id = ? and attempt = ? and j = ?").get(c.id, c.draw_attempt, j) as { list: Uint8Array } | undefined;
+    return r ? decodeList(r.list) : null;
+  }
+
+  /** Start the draw again with fresh draw keys, or give up after three tries. */
+  private redraw(c: CircleRow, detail: Record<string, unknown>) {
+    const left = this.drawMembers(c).length;
+    if (c.draw_attempt + 1 >= MAX_DRAW_ATTEMPTS || left < MIN_LOOP) return this.cancelFrom(c, left < MIN_LOOP ? "too_few" : "draw_failed");
+    // Shufflers are picked again: a removed member can't hold up the next attempt.
+    const shufflers = JSON.stringify(this.shufflerOrder(c));
+    noteCircle(this.db, c.id, "DRAWING", "api", { ...detail, attempt: c.draw_attempt + 1, shufflers });
+    this.db.prepare("update circles set draw_attempt = draw_attempt + 1, draw_started_at = ?, shufflers = ?, next_check_at = 0 where id = ?").run(this.now(), shufflers, c.id);
+  }
+
+  /** Ends the circle; every held promise comes back and unpaid ones are cancelled. Runs inside a transaction. */
+  cancelFrom(c: CircleRow, reason: string) {
+    const cur = this.circle(c.cid);
+    moveCircle(this.db, cur.id, cur.state, "CANCELLED", "scheduler", { reason });
+    const live = this.db.prepare("select id from promises where circle_id = ? and state = 'HELD'").all(cur.id) as { id: number }[];
+    for (const p of live) movePromise(this.db, p.id, "HELD", "RETURNING", "scheduler", undefined, { release_reason: "circle_cancelled", next_check_at: 0 });
+    this.db.prepare("update promises set next_check_at = 0 where circle_id = ? and state = 'AWAITING_PAYMENT'").run(cur.id);
+  }
+
+  /** Members who never paid their promise are dropped when sign-ups close. */
+  private dropPending(circleId: number, now: number) {
+    const pend = this.db.prepare("select id from members where circle_id = ? and state = 'PENDING'").all(circleId) as { id: number }[];
+    for (const m of pend) this.dropMember(m.id, "REMOVED", "never_paid", now);
+  }
+
+  private dropMember(memberId: number, to: "LEFT" | "REMOVED", reason: string, now: number) {
+    this.db.prepare("update members set state = ?, left_at = ? where id = ?").run(to, now, memberId);
+    const p = this.latestPromise(memberId);
+    // An unpaid invoice is cancelled by the driver once the member is out; a held one comes back.
+    if (p?.state === "HELD") movePromise(this.db, p.id, "HELD", "RETURNING", "api", undefined, { release_reason: reason, next_check_at: 0 });
+    else if (p) this.db.prepare("update promises set next_check_at = 0 where id = ?").run(p.id);
+  }
+
+  private async makeOpeningKey(c: CircleRow) {
+    const opening = await generateX25519();
+    this.db.prepare("update circles set opening_public = ?, opening_private_enc = ? where id = ? and opening_public is null")
+      .run(opening.publicKey, this.atRest.seal(fromHex(opening.privateKey, 32)), c.id);
+  }
+}
+
+// ---------- small helpers ----------
+
+function parse(payload: string): any {
+  try {
+    const p = JSON.parse(payload);
+    if (!p || typeof p !== "object") throw new Error();
+    return p;
+  } catch {
+    throw new UserError("payload must be a JSON object");
+  }
+}
+
+function b64(s: unknown, field: string): Uint8Array {
+  if (typeof s !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(s)) throw new UserError(`${field} (base64) is required`);
+  return new Uint8Array(Buffer.from(s, "base64"));
+}
+
+/** A member's part of the promise: whole, half or none (§4.10.6). */
+function shareOf(promise: bigint, shareBps: number): bigint {
+  return (promise * BigInt(shareBps)) / BigInt(FULL_SHARE);
+}
+
+function amountOf(v: unknown): bigint {
+  if (v == null || v === "" || v === "0") return 0n;
+  if (typeof v !== "string" || !/^[0-9]{1,20}$/.test(v)) throw new UserError("promiseAmount must be shannons as a string");
+  const a = BigInt(v);
+  if (a > 100_000_0000_0000n) throw new UserError("promiseAmount is too large");
+  return a;
+}
+
+function checkSettings(s: any): CircleSettings {
+  if (!s || typeof s !== "object") throw new UserError("settings are required");
+  const pick = <T extends string>(v: unknown, opts: readonly T[], name: string): T => {
+    if (!opts.includes(v as T)) throw new UserError(`settings.${name} must be one of ${opts.join(", ")}`);
+    return v as T;
+  };
+  const who = pick(s.who, ["loop", "one"] as const, "who");
+  const ask = pick(s.ask, ["card", "host"] as const, "ask");
+  const miss = pick(s.miss, ["backup", "pot", "none"] as const, "miss");
+  const names = pick(s.names, ["reveal", "never"] as const, "names");
+  if (!Array.isArray(s.seal) || !s.seal.length) throw new UserError("settings.seal must list what can be sealed");
+  const seal = [...new Set(s.seal.map((x: unknown) => pick(x, ["write", "file", "link"] as const, "seal")))] as CircleSettings["seal"];
+  const prompt = s.prompt == null ? undefined : String(s.prompt);
+  if (ask === "host" && !prompt?.trim()) throw new UserError("settings.prompt is required when the host sets the prompt");
+  if (prompt && prompt.length > MAX_PROMPT) throw new UserError("settings.prompt is too long");
+  if (who === "one" && miss === "backup") throw new UserError("a letters circle can't use backups");
+  let record: CircleSettings["record"];
+  if (s.record != null) {
+    if (who !== "loop") throw new UserError("a record lowers the promise in loop circles");
+    const min = s.record.min == null ? RECORD_DEFAULT_PIECES : Number(s.record.min);
+    if (!Number.isInteger(min) || min < RECORD_MIN_PIECES || min > MAX_RECORD_STATEMENTS) throw new UserError(`settings.record.min is a whole number from ${RECORD_MIN_PIECES}`);
+    record = { min, share: pick(s.record.share, ["half", "none"] as const, "record.share") };
+  }
+  return { who, ask, prompt, seal, miss, names, ...(record ? { record } : {}) };
+}
+
+function encodeListBytes(list: Uint8Array[]): Uint8Array {
+  const out = Buffer.alloc(4 + list.reduce((n, b) => n + 4 + b.length, 0));
+  let o = out.writeUInt32BE(list.length, 0);
+  for (const b of list) {
+    o = out.writeUInt32BE(b.length, o);
+    out.set(b, o);
+    o += b.length;
+  }
+  return out;
+}
+
+function decodeList(blob: Uint8Array): Uint8Array[] {
+  const b = Buffer.from(blob);
+  const n = b.readUInt32BE(0);
+  const out: Uint8Array[] = [];
+  let o = 4;
+  for (let i = 0; i < n; i++) {
+    const len = b.readUInt32BE(o);
+    out.push(new Uint8Array(b.subarray(o + 4, o + 4 + len)));
+    o += 4 + len;
+  }
+  return out;
+}
+
+function sortByHash(items: Buffer[]): Buffer[] {
+  const h = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  return items.map((b) => [h(b), b] as const).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((x) => x[1]);
+}
