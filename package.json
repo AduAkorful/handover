@@ -1,0 +1,16 @@
+{
+  "name": "handover",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "backend": "node --disable-warning=ExperimentalWarning apps/backend/src/main.ts",
+    "test": "node --disable-warning=ExperimentalWarning --test 'apps/**/test/*.test.ts' 'packages/**/test/*.test.ts'",
+    "web:dev": "node --disable-warning=ExperimentalWarning apps/web/dev/server.ts"
+  },
+  "dependencies": {
+    "@ckb-ccc/core": "1.24.0"
+  }
+}
