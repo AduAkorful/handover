@@ -219,3 +219,35 @@ export async function openRequest(deliverer: KeyPair, buyerPublic: Hex, sealed: 
   return open(key, sealed, aad);
 }
 
+// ---------- deliverable: deliverer → buyer ----------
+
+async function contentKey(preimage: Hex, z: Uint8Array, domain: string = DOMAIN.content) {
+  const h = fromHex(await paymentHash(preimage), 32);
+  return { key: await hkdf(concat(fromHex(preimage, 32), z), concat(enc.encode(domain), h)), aad: h };
+}
+
+/** Deliverer side: encrypt under K_i = HKDF(P_i ‖ Z, …). */
+export async function sealDeliverable(deliverer: KeyPair, buyerPublic: Hex, preimage: Hex, data: Uint8Array, nonce?: Uint8Array) {
+  const { key, aad } = await contentKey(preimage, await sharedSecret(deliverer, buyerPublic));
+  return seal(key, data, aad, nonce);
+}
+
+/** Buyer side, once the payment settled and returned P_i. */
+export async function openDeliverable(buyer: KeyPair, delivererPublic: Hex, preimage: Hex, sealed: Uint8Array) {
+  const { key, aad } = await contentKey(preimage, await sharedSecret(buyer, delivererPublic));
+  return open(key, sealed, aad);
+}
+
+/** K_i as bytes, for handing to a subcontractor. It opens this one deliverable and nothing else. */
+export async function deliverableKey(deliverer: KeyPair, buyerPublic: Hex, preimage: Hex): Promise<Uint8Array> {
+  const { key } = await contentKey(preimage, await sharedSecret(deliverer, buyerPublic));
+  return new Uint8Array(await subtle.exportKey("raw", key));
+}
+
+/** Subcontractor side: seal with K_i received in the handoff. Opens with openDeliverable. */
+export async function sealWithDeliverableKey(k: Uint8Array, paymentHash: Hex, data: Uint8Array, nonce?: Uint8Array) {
+  if (k.length !== 32) throw new RangeError("deliverable key must be 32 bytes");
+  const key = await subtle.importKey("raw", k, "AES-GCM", false, ["encrypt"]);
+  return seal(key, data, fromHex(paymentHash, 32), nonce);
+}
+
