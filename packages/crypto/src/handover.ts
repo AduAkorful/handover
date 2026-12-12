@@ -1,0 +1,110 @@
+// Handover crypto, v1 (plans/deliverables/12 §3). WebCrypto only, so the same code runs
+// in the browser (deliverer and buyer devices) and in Node (backend checks, tests).
+//
+// Keys
+//   Deliverer: X25519 (d, D) for encryption; Ed25519 (sk, VK) for signatures; seed S for slot secrets.
+//   Buyer:     per request, ephemeral X25519 (b, B) for encryption and Ed25519 (rk, RK) for a review.
+// Secrets
+//   P_i = HMAC-SHA256(S, "delivered/v1/" ‖ i)        H_i = SHA-256(P_i)
+//   Z   = X25519(d, B) = X25519(b, D)
+// Request text (buyer → deliverer)
+//   key = HKDF-SHA256(ikm Z, salt ∅, info "delivered/v1/request" ‖ B ‖ D), AES-256-GCM, AAD = B ‖ D
+// Deliverable (deliverer → buyer)
+//   K_i = HKDF-SHA256(ikm P_i ‖ Z, salt ∅, info "delivered/v1/content" ‖ H_i), AES-256-GCM, AAD = H_i
+//   The hub learns P_i when it pays out, but never Z, so it can't read the deliverable.
+// Pooled deliverable (one file, many backers j, each with their own slot i_j and key B_j)
+//   CK  = 32 random bytes (content key), made once per delivery
+//   C   = AES-256-GCM under HKDF(ikm CK, salt ∅, info "delivered/v1/pooled-content" ‖ u64be request_id), AAD = u64be request_id
+//   W_j = AES-256-GCM of CK under HKDF(ikm P_j ‖ Z_j, salt ∅, info "delivered/v1/wrap" ‖ H_j), AAD = H_j
+//   A backer opens W_j once their own payment settles, then C. The file is stored once.
+// Signatures (Ed25519) over domain-separated messages
+//   slot batch:  "delivered/v1/slots"      ‖ (u64be slot ‖ H)…
+//   commitment:  "delivered/v1/commitment" ‖ u64be request_id ‖ H_i ‖ SHA-256(ciphertext) ‖ B ‖ RK ‖ SHA-256(preview)
+//                (signed by the deliverer: "I delivered this file, with this preview, to this buyer")
+//   pooled:      "delivered/v1/pooled-commitment" ‖ u64be request_id ‖ H_j ‖ SHA-256(C) ‖ SHA-256(W_j) ‖ B_j ‖ RK_j ‖ SHA-256(preview)
+//                (one per backer, so each backer's receipt stands on its own)
+//   leave:       "delivered/v1/leave" ‖ u64be request_id ‖ H_j   (signed by the backer's RK: take my pledge back)
+//   review:      "delivered/v1/review" ‖ u64be request_id ‖ H_i ‖ u8 rating ‖ u8 flags ‖ SHA-256(text)
+//                (signed by the buyer's RK; flags bit 0 = show the preview with the review)
+// Subcontracting (deliverer A hands a single request to subcontractor S, keys X_S and VK_S)
+//   handoff:     A → S, sealed under HKDF(ikm X25519(d_A, X_S), salt ∅, info "delivered/v1/handoff" ‖ u64be request_id ‖ H_i),
+//                AAD = u64be request_id ‖ H_i. Carries the request text and K_i, never P_i, so S can seal
+//                the deliverable for the buyer but can't settle anything on H_i.
+//   delegation:  "delivered/v1/subcontract" ‖ u64be request_id ‖ H_i ‖ VK_S ‖ X_S ‖ u64be margin
+//                (signed by A: "S may deliver this request for me; S pays me margin on H_i")
+//                The commitment is then signed by S, and a receipt carries the delegation.
+//   held:        "delivered/v1/sub-held" ‖ u64be request_id ‖ H_i ‖ u64be amount
+//                (signed by S: "the hub's payout to me is locked on H_i"; A settles the margin only after it)
+//   end:         "delivered/v1/sub-end" ‖ u64be request_id ‖ H_i   (signed by A to take it back, or by S to decline)
+//   An empty preview hashes as SHA-256 of zero bytes.
+// Sealed box format: nonce (12 bytes) ‖ AES-GCM ciphertext and tag. Hex for keys, hashes and signatures.
+
+export type Hex = `0x${string}`;
+
+const subtle = globalThis.crypto.subtle;
+const enc = new TextEncoder();
+const NONCE_BYTES = 12;
+
+export const DOMAIN = {
+  slot: "delivered/v1/",
+  slots: "delivered/v1/slots",
+  request: "delivered/v1/request",
+  content: "delivered/v1/content",
+  commitment: "delivered/v1/commitment",
+  pooledContent: "delivered/v1/pooled-content",
+  wrap: "delivered/v1/wrap",
+  pooledCommitment: "delivered/v1/pooled-commitment",
+  leave: "delivered/v1/leave",
+  review: "delivered/v1/review",
+  handoff: "delivered/v1/handoff",
+  subcontract: "delivered/v1/subcontract",
+  subHeld: "delivered/v1/sub-held",
+  subEnd: "delivered/v1/sub-end",
+  marginKey: "delivered/v1/sub-margin-key",
+  subMargin: "delivered/v1/sub-margin",
+} as const;
+
+// ---------- encoding ----------
+
+export function toHex(b: Uint8Array): Hex {
+  let s = "0x";
+  for (const x of b) s += x.toString(16).padStart(2, "0");
+  return s as Hex;
+}
+
+export function fromHex(h: string, bytes?: number): Uint8Array {
+  const s = h.startsWith("0x") ? h.slice(2) : h;
+  if (s.length % 2 || /[^0-9a-fA-F]/.test(s)) throw new TypeError("bad hex");
+  const out = new Uint8Array(s.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
+  if (bytes != null && out.length !== bytes) throw new RangeError(`expected ${bytes} bytes, got ${out.length}`);
+  return out;
+}
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+function u64be(n: number): Uint8Array {
+  if (!Number.isSafeInteger(n) || n < 0) throw new RangeError(`bad integer ${n}`);
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(n));
+  return b;
+}
+
+function u64big(n: bigint): Uint8Array {
+  if (n < 0n || n >= 1n << 64n) throw new RangeError(`bad amount ${n}`);
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, n);
+  return b;
+}
+
+const b64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+
