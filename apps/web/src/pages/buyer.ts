@@ -325,3 +325,47 @@ export const request: Page = async ([idText], ctx) => {
   ];
 };
 
+export const receipt: Page = async ([idText]) => {
+  const id = Number(idText);
+  let r: Receipt;
+  try {
+    r = await api.receipt(id);
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 409 || e.status === 404))
+      return [h("section", null, h("h1", null, "No receipt yet."), h("p", { class: "lede" }, "Receipts appear once a request has been delivered and paid."))];
+    throw e;
+  }
+  const check = await verifyReceipt(r);
+  const page = await api.profile(r.deliverer.handle).catch(() => null);
+  const ok = check.ok && page?.signingPublicKey === r.deliverer.signingPublicKey;
+  const link = `${location.origin}${location.pathname}#/receipt/${id}`;
+  return [
+    sheet("white",
+      h("div", { class: "sheethead" }, h("span", null, `Receipt ${no(id)}`), h("span", null, "Original")),
+      h("h1", null, ok ? "Delivered and paid" : "This receipt doesn't check out"),
+      h("div", { class: "amount" }, ckb(r.amount)),
+      ok ? h("span", { class: "stamp" }, "Verified") : h("span", { class: "stamp quiet" }, "Not verified"),
+      lines([
+        ["Delivered by", h("a", { href: `#/@${r.deliverer.handle}` }, `@${r.deliverer.handle}`)],
+        ["When", when(r.deliveredAt)],
+        ["Paid in full", ok ? "yes" : "can't confirm"],
+      ]),
+      r.review ? h("div", { class: "col" }, h("span", { class: "stars" }, stars(r.review.rating)), r.review.text ? h("p", { class: "quote" }, r.review.text) : null,
+        h("span", { class: "tag ok" }, "From the person who paid for this")) : null,
+      h("p", { class: "note" }, ok
+        ? "Checked just now by your own browser. It doesn't rely on Handover's word."
+        : "Your browser checked this receipt and it doesn't add up. Don't rely on it."),
+      h("details", null, h("summary", null, "Technical details"),
+        lines([
+          ["Payment", h("span", { title: r.paymentHash }, short(r.paymentHash))],
+          ["Proof", h("span", { title: r.preimage }, short(r.preimage))],
+          ["Signed by", h("span", { title: r.deliverer.signingPublicKey }, short(r.deliverer.signingPublicKey))],
+          ["Result", check.ok ? (ok ? "all checks pass" : "signer isn't this page's owner") : check.reason],
+        ])),
+    ),
+    h("div", { class: "row" },
+      copyButton(link, "Copy link"),
+      action("Save a copy", () => download(`handover-receipt-${id}.json`, "application/json", new TextEncoder().encode(JSON.stringify(r, null, 2))), { class: "plain slim" }),
+    ),
+  ];
+};
