@@ -382,3 +382,44 @@ describe("previews, receipts and reviews", () => {
   });
 });
 
+describe("recovery after a crash", () => {
+  beforeEach(() => setup());
+
+  test("CREATED pledge whose invoice fnn did create is adopted", async () => {
+    fiber.failNewInvoice = true; // fnn made it, but the call errored
+    await assert.rejects(ask());
+    const id = (svc.db.prepare("select id from requests").get() as { id: number }).id;
+    assert.equal(svc.view(id).pledgeState, "CREATED");
+    await drain(1);
+    assert.equal(svc.view(id).pledgeState, "AWAITING_PAYMENT");
+    assert.ok(svc.view(id).invoice);
+  });
+
+  test("CREATED pledge with no invoice is abandoned after a minute", async () => {
+    fiber.newHoldInvoice = async () => { throw new Error("down"); };
+    await assert.rejects(ask());
+    const id = (svc.db.prepare("select id from requests").get() as { id: number }).id;
+    await drain(1);
+    assert.equal(svc.view(id).pledgeState, "CREATED");
+    svc.db.prepare("update pledges set created_at = ?").run(Date.now() - 61_000);
+    await drain(1);
+    assert.equal(svc.view(id).state, "ABANDONED");
+  });
+
+  test("PAID_OUT after a restart is settled first (I8)", async () => {
+    const { id, hash } = await heldRequest();
+    await svc.deliver(id, await delivery(id, hash));
+    // Simulate a crash right after the payout: the payment succeeded on the node,
+    // our state still says PAYING_OUT. A fresh driver must finish the job.
+    await fiber.sendPayment(payoutInvoice(hash));
+    driver = new Driver(svc.db, fiber, cfg, quiet);
+    await drain();
+    assert.equal(svc.view(id).state, "DELIVERED");
+    assert.equal(fiber.calls.filter((c) => c === "send_payment").length, 1, "must not pay twice");
+  });
+
+  test("illegal transitions are refused", () => {
+    assert.throws(() => movePledge(svc.db, 1, "HELD", "SETTLED", "api"), /not allowed/);
+    assert.throws(() => movePledge(svc.db, 1, "PAYING_OUT", "HELD", "api"), /not allowed/);
+  });
+});
