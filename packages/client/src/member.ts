@@ -817,6 +817,223 @@ export class Member {
     return { statement, sig: await sign(this.s.ivk, cc.recordMessage({ circleId: newCid, ik: newIk })) };
   }
 
+  // ---------- after the opening (§4.10) ----------
+
+  /**
+   * Put a piece you received on the shelf, sealed again under the circle key. When names are shown
+   * the giver's signature goes inside; in names-never circles there's no giver and every item is
+   * padded to the circle's largest size.
+   */
+  async shelve(piece: OpenedPiece) {
+    const C = this.needCircleKey();
+    if (piece.gift) throw new Error("the gift isn't a piece from the circle");
+    const v = await this.view();
+    const header: ShelfHeader = { name: piece.name, type: piece.type, hint: piece.hint };
+    if (v.settings.names === "reveal" && piece.from) header.giver = { ivk: piece.from.ivk, sig: piece.from.sig, recipient: piece.from.recipient };
+    const h = te.encode(JSON.stringify(header));
+    const plain = concat(u32be(h.length), h, piece.content);
+    const size = v.settings.names === "never" ? (await this.api.circles.shelf(this.cid)).bucket - SHELF_OVERHEAD : cc.bucketFor(plain.length);
+    const sealed = await cc.sealShelfItem(hexBytes(C), this.cid, cc.pad(plain, size));
+    const r = await this.api.circles.postShelf(this.cid, await this.signed("shelf", { item: toBase64(sealed) }));
+    this.s.shelved = [...(this.s.shelved ?? []), r.id];
+    await this.persist();
+    return r;
+  }
+
+  /** The shelf: every item opened under the circle key, with the giver checked where names are shown. */
+  async shelf(): Promise<ShelfItem[]> {
+    const C = hexBytes(this.needCircleKey());
+    const v = await this.view();
+    const { items } = await this.api.circles.shelf(this.cid);
+    const out: ShelfItem[] = [];
+    for (const it of items) {
+      const sealed = await this.api.circles.body(this.cid, it.body);
+      if (!sameSha(await sha256(sealed), it.body)) throw new VerificationError("a shelf item isn't the one the hub named");
+      const plain = cc.unpad(await cc.openShelfItem(C, this.cid, sealed));
+      const hl = new DataView(plain.buffer, plain.byteOffset).getUint32(0);
+      const header = JSON.parse(td.decode(plain.subarray(4, 4 + hl))) as ShelfHeader;
+      const content = plain.slice(4 + hl);
+      let from: ShelfItem["from"];
+      if (header.giver && v.settings.names === "reveal") {
+        const msg = await cc.pieceSigMessage({ circleId: this.cid, recipient: header.giver.recipient, content, hint: header.hint });
+        if (!(await verify(header.giver.ivk, msg, header.giver.sig))) throw new VerificationError("a shelf item's maker signature doesn't match");
+        from = { ivk: header.giver.ivk, handle: v.members.find((m) => m.ivk === header.giver!.ivk)?.handle ?? null };
+      }
+      out.push({ id: it.id, name: header.name, type: header.type, content, from, mine: this.s.shelved?.includes(it.id) ?? false });
+    }
+    return out;
+  }
+
+  async removeFromShelf(id: number) {
+    const r = await this.api.circles.removeShelf(this.cid, id, await this.signed("shelf-remove", { id }));
+    this.s.shelved = (this.s.shelved ?? []).filter((x) => x !== id);
+    await this.persist();
+    return r;
+  }
+
+  /**
+   * Say thank you for a piece: 2 KB, sealed so only its maker opens it. Names shown: to the giver's
+   * identity key. Names never: to the reply key in the piece. A backup: to the maker's key, to their inbox.
+   */
+  async thank(piece: OpenedPiece, text: string) {
+    const body = te.encode(text);
+    if (body.length >= cc.NOTE_BYTES) throw new RangeError(`a note is at most ${cc.NOTE_BYTES - 1} bytes`);
+    let to: Hex, requestId: number | undefined;
+    if (piece.backup) {
+      to = (await this.api.profile(piece.backup.handle)).x25519PublicKey;
+      requestId = piece.backup.requestId;
+    } else if (piece.reply) {
+      to = piece.reply;
+    } else if (piece.from) {
+      const giver = (await this.view()).members.find((m) => m.ivk === piece.from!.ivk);
+      if (!giver) throw new Error("the maker of this piece isn't in the circle");
+      to = giver.ik;
+    } else {
+      throw new Error("this piece has no maker to thank");
+    }
+    const note = await cc.sealThanks(to, cc.pad(body, cc.NOTE_BYTES), this.cid);
+    return this.api.circles.postNote(this.cid, await this.signed("note", { note: toBase64(note), ...(requestId != null ? { requestId } : {}) }));
+  }
+
+  /** Thank-you notes for this member: every note in the circle, trial-opened with the identity key and any reply key. */
+  async thanks(): Promise<string[]> {
+    const { notes } = await this.api.circles.notes(this.cid);
+    const blobs = notes.map(fromBase64);
+    const out: string[] = [];
+    for (const k of [this.s.ik, ...(this.s.replyKeys ?? [])])
+      for (const f of await cc.trialOpen(k, blobs, cc.CIRCLE_DOMAIN.thanks, this.cid)) out.push(td.decode(cc.unpad(f.plaintext)));
+    return out;
+  }
+
+  /**
+   * Volunteer for an unpaid notice: a miss with no promise behind it. The piece is sealed to the
+   * notice's key and the opening key, opens at the opening, and nobody is paid.
+   */
+  async volunteer(waitingId: number, piece: { content: Uint8Array; name?: string; type?: string }) {
+    const v = await this.view();
+    const w = (await this.api.circles.waiting(this.cid)).waiting.find((x) => x.id === waitingId);
+    if (!w?.unpaid || !w.backupKey) throw new Error("that notice is paid: make it as a backup");
+    const { lock } = await this.checkHat();
+    const header: cc.PieceHeader = { name: piece.name, type: piece.type };
+    if (v.settings.names === "reveal") {
+      const msg = await cc.pieceSigMessage({ circleId: this.cid, recipient: w.backupKey, content: piece.content });
+      header.giver = { ivk: this.s.ivk.publicKey, sig: await sign(this.s.ivk, msg) };
+    } else {
+      header.reply = (await this.replyKey()).publicKey;
+    }
+    const sealed = await cc.sealPiece(w.backupKey, lock.openingPublic, this.cid, { header, content: piece.content });
+    return this.api.circles.volunteer(this.cid, waitingId, await this.signed("volunteer", { waitingId, tag: toBase64(sealed.tag), body: toBase64(sealed.body) }));
+  }
+
+  /**
+   * Run it again: the host makes the next round (same kind of circle, new dates) and posts its code
+   * and key, sealed under this circle's key, so members of this round can find it. Nobody is carried over.
+   */
+  async runAgain(p: {
+    handle: string; joinBy: number; sealBy: number; opensAt: number; name?: string; card?: string; promiseShannons?: bigint;
+    record?: CircleSettingsView["record"];
+  }) {
+    const C = hexBytes(this.needCircleKey());
+    const v = await this.view();
+    const { honoree: _, ...same } = v.settings;
+    const settings = p.record ? { ...same, record: p.record } : same;
+    const next = await Member.create(this.api, this.store, this.payer, {
+      name: p.name ?? v.name, template: v.template, settings, promiseShannons: p.promiseShannons ?? BigInt(v.promiseAmount),
+      joinBy: p.joinBy, sealBy: p.sealBy, opensAt: p.opensAt, handle: p.handle, card: p.card, after: this.cid,
+    }, this.opts);
+    const notice = await cc.sealForCircle(C, this.cid, NEXT_PURPOSE, cc.pad(te.encode(JSON.stringify({ code: next.code, circleKey: next.circleKey })), cc.NEXT_NOTICE_BYTES));
+    await this.api.circles.postNext(this.cid, await this.signed("next", { child: next.member.cid, notice: toBase64(notice) }));
+    return next;
+  }
+
+  /** The next round, if the host ran it again: its invite code and key. Join it like any invite. */
+  async nextRound(): Promise<{ code: string; circleKey: Hex } | null> {
+    const { notice } = await this.api.circles.next(this.cid);
+    if (!notice) return null;
+    let r: { code: string; circleKey: Hex };
+    try {
+      r = JSON.parse(td.decode(cc.unpad(await cc.openForCircle(hexBytes(this.needCircleKey()), this.cid, NEXT_PURPOSE, fromBase64(notice)))));
+    } catch {
+      throw new VerificationError("the next-round notice isn't sealed under this circle's key");
+    }
+    const pub = await this.api.circles.byCode(r.code);
+    const child = await this.api.circles.view(pub.cid);
+    if (child.after !== this.cid) throw new VerificationError("the next round isn't linked to this circle");
+    return r;
+  }
+
+  /**
+   * Letters from a circle: start a letters circle for another member. Each other member gets an
+   * invite sealed to them; the person it's for gets only their own link, never the writers'.
+   */
+  async startLetters(p: { for: string; name: string; prompt: string; joinBy: number; sealBy: number; opensAt: number; handle: string }) {
+    const v = await this.view();
+    const honoree = v.members.find((m) => m.handle === p.for && m.state === "IN");
+    if (!honoree) throw new Error(`${p.for} isn't in this circle`);
+    if (honoree.id === this.memberId) throw new Error("you can't start letters for yourself");
+    const made = await Member.create(this.api, this.store, this.payer, {
+      name: p.name, template: "letters", settings: { who: "one", ask: "host", prompt: p.prompt, seal: ["write"], miss: "none", names: "reveal" },
+      promiseShannons: 0n, joinBy: p.joinBy, sealBy: p.sealBy, opensAt: p.opensAt, handle: p.handle, honoree: p.for, after: this.cid,
+    }, this.opts);
+    const writer: LettersInvite = { kind: "writer", code: made.code, circleKey: made.circleKey, for: p.for, name: p.name };
+    const own: LettersInvite = { kind: "honoree", code: made.code, honoreeCode: made.honoreeCode!, name: p.name };
+    const others = v.members.filter((m) => m.state === "IN" && m.id !== this.memberId && m.id !== honoree.id);
+    const invites = await Promise.all(others.map(async (m) => ({ member: m.id, invite: toBase64(await cc.sealInvite(m.ik, te.encode(JSON.stringify(writer)), this.cid)) })));
+    const honoreeInvite = toBase64(await cc.sealInvite(honoree.ik, te.encode(JSON.stringify(own)), this.cid));
+    await this.api.circles.letters(this.cid, await this.signed("letters", { child: made.member.cid, invites, honoreeInvite }));
+    return made;
+  }
+
+  /** Letters circles started from this one that this member is invited to. */
+  async invites(): Promise<LettersInvite[]> {
+    const { invites } = await this.api.circles.invites(this.cid);
+    return (await cc.findMyInvites(this.s.ik, invites.map(fromBase64), this.cid)).map((b) => JSON.parse(td.decode(b)));
+  }
+
+  /** Share a birthday (day and month) with the circle, sealed under the circle key; null takes it down. */
+  async setBirthday(b: { day: number; month: number } | null) {
+    let birthday: string | null = null;
+    if (b) {
+      if (!Number.isInteger(b.month) || b.month < 1 || b.month > 12 || !Number.isInteger(b.day) || b.day < 1 || b.day > 31) throw new RangeError("not a date");
+      birthday = toBase64(await cc.sealForCircle(hexBytes(this.needCircleKey()), this.cid, BIRTHDAY_PURPOSE, cc.pad(te.encode(`${b.day}-${b.month}`), cc.BIRTHDAY_BYTES)));
+    }
+    return this.api.circles.birthday(this.cid, await this.signed("birthday", { birthday }));
+  }
+
+  /** Members' birthdays, opened under the circle key. */
+  async birthdays(): Promise<{ memberId: number; handle: string; day: number; month: number }[]> {
+    const C = hexBytes(this.needCircleKey());
+    const v = await this.view();
+    const out = [];
+    for (const m of v.members) {
+      if (!m.birthday || m.state !== "IN") continue;
+      const [day, month] = td.decode(cc.unpad(await cc.openForCircle(C, this.cid, BIRTHDAY_PURPOSE, fromBase64(m.birthday)))).split("-").map(Number);
+      out.push({ memberId: m.id, handle: m.handle, day, month });
+    }
+    return out;
+  }
+
+  /** Birthdays in the next 14 days, other than this member's, and whether letters for them were already started here. */
+  async birthdayReminders(now = this.now()) {
+    const invites = await this.invites();
+    const today = new Date(now);
+    const start = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+    return (await this.birthdays())
+      .filter((b) => b.memberId !== this.memberId)
+      .map((b) => {
+        let next = Date.UTC(today.getUTCFullYear(), b.month - 1, b.day);
+        if (next < start) next = Date.UTC(today.getUTCFullYear() + 1, b.month - 1, b.day);
+        return { ...b, inDays: Math.round((next - start) / DAY), started: invites.some((i) => i.kind === "writer" && i.for === b.handle) };
+      })
+      .filter((b) => b.inDays <= BIRTHDAY_REMINDER_DAYS)
+      .sort((a, b) => a.inDays - b.inDays);
+  }
+
+  private needCircleKey() {
+    if (!this.s.circleKey) throw new Error("this device has no circle key; open the invite link again");
+    return this.s.circleKey;
+  }
+
   // ---------- signing ----------
 
   private signed(action: string, payload: unknown) {
