@@ -296,3 +296,15 @@ export function findSeat(finalList: Uint8Array[], drawKey: Hex, n: number): numb
 export const personOf = (seat: number, n: number) => (seat + 1) % n;
 export const giverOf = (seat: number, n: number) => (seat - 1 + n) % n;
 
+// ---------- cards ----------
+
+export const sealCard = async (giverDrawKey: Hex, card: Uint8Array, circleId: string, o?: SealOpts) =>
+  sealTo(giverDrawKey, pad(card, CARD_BYTES), CIRCLE_DOMAIN.card, circleId, undefined, o);
+
+/** The giver trial-opens every card; exactly one should open. */
+export async function findMyCard(drawKey: KeyPair, cards: Uint8Array[], circleId: string) {
+  const found = await trialOpen(drawKey, cards, CIRCLE_DOMAIN.card, circleId);
+  if (found.length !== 1) throw new Error(found.length ? "more than one card opened" : "no card is for me");
+  return { index: found[0].index, card: unpad(found[0].plaintext) };
+}
+
