@@ -150,6 +150,138 @@ export class CircleDriver {
     tx(this.db, () => this.svc.cancelFrom(c, "draw_ran_late"));
   }
 
+  // ---------- promises ----------
+
+  async runPromise(id: number) {
+    if (this.busyPromises.has(id)) return;
+    this.busyPromises.add(id);
+    try {
+      for (let i = 0; i < 5; i++) {
+        const before = this.promise(id);
+        if (!before || TERMINAL_PROMISE.has(before.state) || before.state === "KEPT") return;
+        await this.stepPromise(before);
+        const after = this.promise(id);
+        if (!after || after.state === before.state) return;
+      }
+    } catch (e) {
+      if (!(e instanceof TransitionError)) this.log.error("promise step failed", { promise: id, error: e instanceof Error ? e.message : String(e) });
+      this.laterPromise(id, this.now() + 5000);
+    } finally {
+      this.busyPromises.delete(id);
+    }
+  }
+
+  private async stepPromise(p: PromiseRow) {
+    switch (p.state) {
+      case "CREATED":
+        return this.created(p);
+      case "AWAITING_PAYMENT":
+        return this.awaitingPayment(p);
+      case "HELD":
+        return this.held(p);
+      case "RETURNING":
+        return this.returning(p);
+      case "KEEPING":
+        return this.keeping(p);
+    }
+  }
+
+  /** The row exists but we don't know whether the node made the invoice. */
+  private async created(p: PromiseRow) {
+    const inv = await this.fiber.getInvoice(p.payment_hash);
+    if (inv) {
+      const expiresAt = inv.invoice.timestampMs + (inv.invoice.expirySec ?? this.cfg.invoiceExpirySec) * 1000;
+      movePromise(this.db, p.id, "CREATED", "AWAITING_PAYMENT", "reconciler", { adopted: inv.address }, { hub_invoice: inv.address, invoice_expires_at: expiresAt });
+      return;
+    }
+    if (this.now() - p.created_at < 60_000) return this.laterPromise(p.id, p.created_at + 60_000);
+    movePromise(this.db, p.id, "CREATED", "ABANDONED", "reconciler", { reason: "invoice never created" });
+  }
+
+  private async awaitingPayment(p: PromiseRow) {
+    const inv = await this.fiber.getInvoice(p.payment_hash);
+    const status = inv?.status ?? null;
+    const c = this.circleOf(p), m = this.member(p.member_id);
+    if (status === "Received") {
+      const holdExpiresAt = await this.tlcExpiry(p.payment_hash);
+      if (holdExpiresAt == null) return this.laterPromise(p.id, this.now() + this.cfg.pollMs);
+      // The promise must still be held, with time to settle or cancel, when sealing closes.
+      const reason = c.state !== "OPEN" ? "circle_closed" : m.state !== "PENDING" ? "not_joining" : this.settleBy(holdExpiresAt) <= c.seal_by ? "hold_too_short" : null;
+      const now = this.now();
+      tx(this.db, () => {
+        movePromise(this.db, p.id, "AWAITING_PAYMENT", "HELD", "poller", { hold_expires_at: holdExpiresAt }, { held_at: now, hold_expires_at: holdExpiresAt, next_check_at: 0 });
+        if (reason) movePromise(this.db, p.id, "HELD", "RETURNING", "poller", undefined, { release_reason: reason, next_check_at: 0 });
+        else this.db.prepare("update members set state = 'IN', joined_at = ? where id = ? and state = 'PENDING'").run(now, m.id);
+      });
+      return;
+    }
+    if (status === "Expired" || status === "Cancelled" || status === null) {
+      movePromise(this.db, p.id, "AWAITING_PAYMENT", "ABANDONED", "poller", { invoice_status: status });
+      return;
+    }
+    if (status === "Paid") {
+      this.log.error("promise invoice Paid while awaiting payment", { promise: p.id });
+      return this.laterPromise(p.id, this.now() + 60_000);
+    }
+    // Still open. Once sign-ups close, or the member is out, or it expired, no payment may land.
+    const shut = c.state !== "OPEN" || m.state !== "PENDING";
+    if (shut || (p.invoice_expires_at && this.now() > p.invoice_expires_at + 30_000)) await this.fiber.cancelInvoice(p.payment_hash).catch(() => {});
+    this.laterPromise(p.id, this.now() + this.cfg.pollMs);
+  }
+
+  private async held(p: PromiseRow) {
+    const now = this.now();
+    const settleBy = this.settleBy(p.hold_expires_at!);
+    let reason: string | null = now >= settleBy ? "hold_expiry" : null;
+    if (!reason) {
+      const inv = await this.fiber.getInvoice(p.payment_hash);
+      if (inv && (inv.status === "Cancelled" || inv.status === "Expired")) {
+        this.log.error("held promise's invoice changed on the node", { promise: p.id, status: inv.status });
+        reason = "node_cancelled";
+      }
+    }
+    if (reason) {
+      movePromise(this.db, p.id, "HELD", "RETURNING", reason === "hold_expiry" ? "scheduler" : "reconciler", undefined, { release_reason: reason, next_check_at: 0 });
+      return;
+    }
+    this.laterPromise(p.id, Math.min(settleBy, now + this.cfg.heldPollMs));
+  }
+
+  private async returning(p: PromiseRow) {
+    const inv = await this.fiber.getInvoice(p.payment_hash);
+    const status = inv?.status ?? null;
+    if (status === "Cancelled" || status === "Expired" || status === null) {
+      movePromise(this.db, p.id, "RETURNING", "RETURNED", "poller", { invoice_status: status }, { returned_at: this.now() });
+      return;
+    }
+    if (status === "Paid") {
+      this.log.error("returning promise was settled on the node", { promise: p.id });
+      return this.laterPromise(p.id, this.now() + 60_000);
+    }
+    await this.fiber.cancelInvoice(p.payment_hash);
+    this.laterPromise(p.id, this.now() + this.cfg.pollMs);
+  }
+
+  /** P1 was checked when sealing closed; here the hub claims the promise with its own preimage. */
+  private async keeping(p: PromiseRow) {
+    const before = await this.fiber.getInvoice(p.payment_hash);
+    if (before?.status === "Cancelled" || before?.status === "Expired") {
+      this.log.error("kept promise lapsed before it was settled", { promise: p.id, status: before.status });
+      movePromise(this.db, p.id, "KEEPING", "RETURNED", "poller", { invoice_status: before.status }, { release_reason: "lapsed", returned_at: this.now() });
+      return;
+    }
+    if (before?.status !== "Paid") {
+      try {
+        await this.fiber.settleInvoice(p.payment_hash, toHex(this.svc.atRest.open(p.preimage_enc)));
+      } catch (e) {
+        if (!(e instanceof FiberRpcError && /already paid/i.test(e.message))) throw e;
+      }
+    }
+    const inv = await this.fiber.getInvoice(p.payment_hash);
+    if (inv?.status !== "Paid") return this.laterPromise(p.id, this.now() + this.cfg.pollMs);
+    movePromise(this.db, p.id, "KEEPING", "KEPT", "poller", undefined, { settled_at: this.now() });
+  }
+
   // ---------- helpers ----------
 
   /** The hub must settle or cancel before this: the hold fails by itself HOLD_AUTO_FAIL before the TLC expires. */
