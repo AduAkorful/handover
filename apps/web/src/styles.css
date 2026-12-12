@@ -188,3 +188,23 @@ main { max-width: 1240px; margin: 0 auto; padding: 8px max(16px, 4vw) 120px; dis
 .empty { padding: 28px; text-align: center; color: var(--muted); display: grid; gap: 12px; justify-items: center; }
 .loading { color: var(--muted); padding: 40px 0; }
 
+/* forms */
+label.lb, .field > span { font-weight: 650; font-size: 15px; display: block; margin-bottom: 6px; }
+.field { display: block; }
+.field .small, summary .small { font-weight: 400; }
+.field small { display: block; margin-top: 6px; color: var(--muted); font-size: 13px; }
+.in, textarea.in, select.in { width: 100%; min-height: 48px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--inb); background: var(--card); color: var(--ink); font-size: 16px; }
+input[type=file] { color: var(--muted); font-size: 14px; max-width: 100%; }
+input[type=file]::file-selector-button { font: 600 14px var(--body); margin-right: 12px; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--inb); background: var(--card2); color: var(--ink); cursor: pointer; }
+.in[type=file] { padding: 6px; }
+textarea.in { min-height: 130px; resize: vertical; line-height: 1.5; }
+.in::placeholder { color: color-mix(in srgb, var(--muted) 80%, transparent); }
+.in:focus { border-color: var(--wine); outline: 2px solid color-mix(in srgb, var(--wine) 30%, transparent); outline-offset: 0; }
+.seg { display: flex; gap: 6px; flex-wrap: wrap; }
+.opt { min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--inb); background: var(--card); color: var(--ink); font-weight: 600; font-size: 15px; text-align: left; line-height: 1.25; }
+.opt[aria-pressed=true] { background: var(--ink); color: var(--card); border-color: var(--ink); }
+.opt[disabled] { opacity: .45; cursor: not-allowed; }
+.opt .later { font-weight: 500; font-size: 12px; margin-left: 6px; opacity: .8; }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+
