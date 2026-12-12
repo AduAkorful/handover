@@ -454,3 +454,59 @@ export async function publicFromPrivate(privateKey: Hex): Promise<Hex> {
   return toHex(new Uint8Array(await subtle.deriveBits({ name: "X25519", public: pub }, priv, 256)));
 }
 
+// ---------- circle key C ----------
+
+async function circleKey(c: Uint8Array, circleId: string, purpose: string) {
+  if (c.length !== 32) throw new RangeError("circle key must be 32 bytes");
+  const ad = concat(circleIdBytes(circleId), enc.encode(purpose));
+  return { key: await hkdfAesKey(c, concat(enc.encode(CIRCLE_DOMAIN.circle), ad)), aad: ad };
+}
+
+export async function sealForCircle(c: Uint8Array, circleId: string, purpose: string, data: Uint8Array, nonce?: Uint8Array) {
+  const { key, aad } = await circleKey(c, circleId, purpose);
+  return aeadSeal(key, data, aad, nonce);
+}
+
+export async function openForCircle(c: Uint8Array, circleId: string, purpose: string, sealed: Uint8Array) {
+  const { key, aad } = await circleKey(c, circleId, purpose);
+  return aeadOpen(key, sealed, aad);
+}
+
+/** Host → on-call maker: C sealed to the maker's X25519 key. */
+export const sealCircleKeyTo = (makerPublic: Hex, c: Uint8Array, circleId: string, o?: SealOpts) =>
+  sealTo(makerPublic, c, CIRCLE_DOMAIN.onCall, circleId, undefined, o);
+
+export async function openCircleKey(maker: KeyPair, sealed: Uint8Array, circleId: string) {
+  const c = await openFrom(maker, sealed, CIRCLE_DOMAIN.onCall, circleId);
+  if (c.length !== 32) throw new Error("decryption failed");
+  return c;
+}
+
+/**
+ * Host → chip-in maker: a copy of the chip-in note sealed to the maker's X25519 key, so the maker
+ * can read what to make while the hub still can't. The note is padded to CHIP_IN_NOTE_BYTES first,
+ * so every sealed copy is the same size.
+ */
+export const CHIP_IN_NOTE_BYTES = 1024;
+export const SEALED_CHIP_IN_MAKER_BYTES = 32 + CHIP_IN_NOTE_BYTES + OVERHEAD;
+
+export async function sealChipInNoteTo(makerPublic: Hex, note: Uint8Array, circleId: string, o?: SealOpts) {
+  return sealTo(makerPublic, pad(note, CHIP_IN_NOTE_BYTES), CIRCLE_DOMAIN.chipInMaker, circleId, undefined, o);
+}
+
+export async function openChipInNote(maker: KeyPair, sealed: Uint8Array, circleId: string) {
+  if (sealed.length !== SEALED_CHIP_IN_MAKER_BYTES) throw new Error("decryption failed");
+  return unpad(await openFrom(maker, sealed, CIRCLE_DOMAIN.chipInMaker, circleId));
+}
+
+/** Recipient → giver, after the opening: a thank-you note sealed to the giver's identity key. */
+export const sealThanks = (giverIK: Hex, note: Uint8Array, circleId: string, o?: SealOpts) =>
+  sealTo(giverIK, note, CIRCLE_DOMAIN.thanks, circleId, undefined, o);
+
+export const openThanks = (own: KeyPair, sealed: Uint8Array, circleId: string) =>
+  openFrom(own, sealed, CIRCLE_DOMAIN.thanks, circleId);
+
+/** A thank-you note is padded to 2 KB, so every sealed note is the same size. */
+export const NOTE_BYTES = 2048;
+export const SEALED_NOTE_BYTES = 32 + NOTE_BYTES + OVERHEAD;
+
