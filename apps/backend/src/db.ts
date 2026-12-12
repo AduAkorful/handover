@@ -360,6 +360,61 @@ create table if not exists on_call (
   primary key (circle_id, deliverer_id)
 );
 
+-- ---------- after the opening (§4.10) ----------
+
+-- A piece a member received, sealed again under the circle key and put on the circle's shelf.
+create table if not exists shelf (
+  id          integer primary key,
+  circle_id   integer not null references circles(id),
+  member_id   integer not null references members(id),
+  blob_id     integer not null references blobs(id),
+  size_bucket integer not null,
+  posted_at   integer not null,
+  removed_at  integer
+);
+create index if not exists shelf_circle on shelf(circle_id, removed_at);
+
+-- Thank-you notes, padded to 2 KB and sealed to the giver (key-private). request_id is set for a
+-- note to a backup maker, which goes to their inbox rather than the circle's notes.
+create table if not exists notes (
+  id         integer primary key,
+  circle_id  integer not null references circles(id),
+  member_id  integer not null references members(id),
+  request_id integer references requests(id),
+  blob       blob not null,
+  posted_at  integer not null
+);
+create index if not exists notes_circle on notes(circle_id);
+create index if not exists notes_request on notes(request_id);
+
+-- Run it again: the next round's code and circle key, sealed under this round's circle key.
+create table if not exists next_rounds (
+  circle_id       integer primary key references circles(id),
+  child_circle_id integer not null unique references circles(id),
+  blob            blob not null,
+  posted_at       integer not null
+);
+
+-- Letters from a circle: one invite per member of the parent, sealed to their identity key.
+-- kind 'honoree' is the honoree's own link (with the honoree code), never the writers' invite.
+create table if not exists invites (
+  circle_id        integer not null references circles(id),
+  parent_circle_id integer not null references circles(id),
+  member_id        integer not null references members(id),
+  kind             text not null check (kind in ('writer', 'honoree')),
+  blob             blob not null,
+  posted_at        integer not null,
+  primary key (circle_id, member_id)
+);
+create index if not exists invites_parent on invites(parent_circle_id);
+
+-- Which old memberships a record was built from, so one can't count twice in the same circle.
+create table if not exists record_uses (
+  circle_id     integer not null references circles(id),
+  old_member_id integer not null references members(id),
+  member_id     integer not null references members(id),
+  primary key (circle_id, old_member_id)
+);
 `;
 
 // Bumped when the schema changes. There are no migrations yet: an older database is refused.
