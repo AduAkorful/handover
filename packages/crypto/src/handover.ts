@@ -178,3 +178,25 @@ async function hkdf(ikm: Uint8Array, info: Uint8Array): Promise<CryptoKey> {
   );
 }
 
+// ---------- AEAD ----------
+
+async function seal(key: CryptoKey, plaintext: Uint8Array, aad: Uint8Array, nonce?: Uint8Array): Promise<Uint8Array> {
+  const iv = nonce ?? globalThis.crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
+  if (iv.length !== NONCE_BYTES) throw new RangeError("nonce must be 12 bytes");
+  const ct = new Uint8Array(await subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, key, plaintext));
+  return concat(iv, ct);
+}
+
+async function open(key: CryptoKey, sealed: Uint8Array, aad: Uint8Array): Promise<Uint8Array> {
+  if (sealed.length < NONCE_BYTES + 16) throw new Error("ciphertext too short");
+  try {
+    return new Uint8Array(await subtle.decrypt(
+      { name: "AES-GCM", iv: sealed.subarray(0, NONCE_BYTES), additionalData: aad },
+      key,
+      sealed.subarray(NONCE_BYTES),
+    ));
+  } catch {
+    throw new Error("decryption failed");
+  }
+}
+
