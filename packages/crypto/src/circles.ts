@@ -129,3 +129,61 @@ export function bucketFor(plaintextBytes: number): number {
   throw new RangeError("piece is too large");
 }
 
+// ---------- X25519 with explicit ephemerals (so tests can fix them) ----------
+
+async function dh(own: KeyPair, theirPublic: Hex): Promise<Uint8Array> {
+  const priv = await importPrivate("X25519", own);
+  const pub = await importPublic("X25519", theirPublic);
+  const z = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: pub }, priv, 256));
+  if (z.every((x) => x === 0)) throw new Error("invalid public key");
+  return z;
+}
+
+async function ephemeral(eph?: KeyPair): Promise<KeyPair> {
+  return eph ?? generateX25519();
+}
+
+// ---------- key-private sealing ----------
+
+interface SealOpts {
+  eph?: KeyPair;
+  nonce?: Uint8Array;
+}
+
+function sealInfo(domain: string, circleId: string, extra: Uint8Array, E: Uint8Array, X: Uint8Array) {
+  return concat(enc.encode(domain), circleIdBytes(circleId), extra, E, X);
+}
+
+/** Seal to a public key with no recipient field: E ‖ nonce ‖ ciphertext. */
+export async function sealTo(recipient: Hex, plaintext: Uint8Array, domain: string, circleId: string, extra = new Uint8Array(0), o: SealOpts = {}) {
+  const e = await ephemeral(o.eph);
+  const E = fromHex(e.publicKey, 32), X = fromHex(recipient, 32);
+  const key = await hkdfAesKey(await dh(e, recipient), sealInfo(domain, circleId, extra, E, X));
+  return concat(E, await aeadSeal(key, plaintext, concat(circleIdBytes(circleId), E), o.nonce));
+}
+
+/** Open a blob made by sealTo. Throws "decryption failed" if it isn't for this key. */
+export async function openFrom(own: KeyPair, sealed: Uint8Array, domain: string, circleId: string, extra = new Uint8Array(0)) {
+  if (sealed.length < 32 + OVERHEAD) throw new Error("decryption failed");
+  const E = sealed.subarray(0, 32);
+  let z: Uint8Array;
+  try {
+    z = await dh(own, toHex(E));
+  } catch {
+    throw new Error("decryption failed");
+  }
+  const key = await hkdfAesKey(z, sealInfo(domain, circleId, extra, E, fromHex(own.publicKey, 32)));
+  return aeadOpen(key, sealed.subarray(32), concat(circleIdBytes(circleId), E));
+}
+
+/** Try every blob; return the index and plaintext of each one that opens for this key. */
+export async function trialOpen(own: KeyPair, blobs: Uint8Array[], domain: string, circleId: string, extra?: Uint8Array) {
+  const found: { index: number; plaintext: Uint8Array }[] = [];
+  for (let i = 0; i < blobs.length; i++) {
+    try {
+      found.push({ index: i, plaintext: await openFrom(own, blobs[i], domain, circleId, extra) });
+    } catch { /* not ours */ }
+  }
+  return found;
+}
+
