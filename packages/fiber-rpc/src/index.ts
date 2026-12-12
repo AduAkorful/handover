@@ -93,6 +93,10 @@ export interface FiberClient {
   /**
    * `tlcExpiryLimitMs` caps how far out the first TLC of this payment expires. fnn needs at least
    * the invoice's final delta plus 4 h per hop ({@link HOP_EXPIRY_DELTA_MS}), else "no path found".
+   *
+   * After a failed payment fnn avoids that channel, for up to about 13 h (experiments/e12). If it
+   * finds no path and the payee is this node's direct peer, a probe that can't be claimed clears that
+   * record and the payment is sent again, which can take 10 s.
    */
   sendPayment(invoiceAddress: string, timeoutSec?: number, opts?: { tlcExpiryLimitMs?: number }): Promise<PaymentInfo>;
   getPayment(paymentHash: Hex): Promise<PaymentInfo | null>;
@@ -261,10 +265,22 @@ export function createFiberClient(url: string, opts: { timeoutMs?: number; token
     },
 
     async sendPayment(invoiceAddress, timeoutSec, opts) {
-      const params: Record<string, unknown> = { invoice: invoiceAddress };
-      if (timeoutSec) params.timeout = hx(timeoutSec);
-      if (opts?.tlcExpiryLimitMs != null) params.tlc_expiry_limit = hx(Math.floor(opts.tlcExpiryLimitMs));
-      return toPayment(await call("send_payment", params));
+      const started = Date.now();
+      const send = async () => {
+        const params: Record<string, unknown> = { invoice: invoiceAddress };
+        if (timeoutSec) params.timeout = hx(timeoutSec);
+        // The cap counts from the call, so time spent on a probe comes off it.
+        if (opts?.tlcExpiryLimitMs != null) params.tlc_expiry_limit = hx(Math.floor(opts.tlcExpiryLimitMs - (Date.now() - started)));
+        return toPayment(await call("send_payment", params));
+      };
+      try {
+        return await send();
+      } catch (e) {
+        // Refused while building the route, so nothing was sent and a second try can't pay twice.
+        if (!(e instanceof FiberRpcError && NO_PATH.test(e.message))) throw e;
+        if (!(await probeDirect(invoiceAddress, opts?.tlcExpiryLimitMs))) throw e;
+        return send();
+      }
     },
 
     async getPayment(paymentHash) {
