@@ -163,3 +163,217 @@ export interface DeliverPooledBody {
 
 export interface ReviewBody { rating: number; text: string; showPreview: boolean; signature: Hex; paymentHash?: Hex }
 
+// ---------- sealed circles (deliverables/29 §5.2) ----------
+
+/** Every circle write: the payload as sent, signed by the member's identity key over actionMessage. */
+export interface SignedBody { payload: string; time: number; sig: Hex; member?: number; makerSig?: Hex }
+
+export type CircleState = "OPEN" | "DRAWING" | "MAKING" | "BACKUP" | "WAITING" | "OPENED" | "CANCELLED";
+
+export interface CircleSettingsView {
+  who: "loop" | "one";
+  ask: "card" | "host";
+  prompt?: string;
+  seal: ("write" | "file" | "link")[];
+  miss: "backup" | "pot" | "none";
+  names: "reveal" | "never";
+  honoree?: string;
+  /** A record lowers the promise (§4.10.6): members with at least `min` counted statements put down half, or none. */
+  record?: { min: number; share: "half" | "none" };
+}
+
+export interface PromiseResult { paymentHash: Hex | null; invoice: string | null; invoiceExpiresAt?: number | null }
+
+export interface CircleView {
+  cid: Hex; code: string; name: string; template: string; settings: CircleSettingsView; state: CircleState;
+  promiseAmount: string; joinBy: number; sealBy: number; opensAt: number; hostMemberId: number;
+  drawAttempt: number; locked: boolean; recordTxHash: string | null; openingPublic: Hex | null;
+  members: { id: number; handle: string; role: "member" | "honoree"; state: string; ik: Hex; ivk: Hex; sealed: boolean; birthday: string | null }[];
+  /** Letters, for anyone who isn't a writer: the writers are left out of `members` and only counted here. */
+  hidden: null | { writers: number; sealed: number };
+  /** The circle this one was made after (a next round, or letters from a circle). */
+  after: Hex | null;
+  /** How many members joined with a record and put down less. The host sees only this count. */
+  withRecord: number;
+  /** The host linked a next round. */
+  runsAgain: boolean;
+  /** The circle's chip in, if the host turned it on: its hidden pool and maker. */
+  chipIn: null | { requestId: number; maker: string; state: RequestState };
+  promise: null | { amount: string; state: string; invoice: string | null; invoiceExpiresAt: number | null; holdExpiresAt: number | null; reason: string | null };
+}
+
+export interface PublicCircleView {
+  cid: Hex; name: string; template: string; settings: CircleSettingsView; promiseAmount: string;
+  joinBy: number; sealBy: number; opensAt: number; state: CircleState; members: number; host: string;
+}
+
+export interface DrawView {
+  state: CircleState;
+  attempt: number;
+  members: { id: number; ik: Hex; ivk: Hex }[];
+  shufflers: number[];
+  onions: { memberId: number; onion: string; sig: Hex }[];
+  rounds: { j: number; shufflerId: number; list: string[]; sig: Hex }[];
+  gos: { memberId: number; ok: boolean; sig: Hex }[];
+}
+
+export interface LockView {
+  attempt: number; finalList: Hex[]; finalHash: Hex; openingPublic: Hex; opensAt: number; record: Hex; recordTxHash: string | null;
+}
+
+export interface WaitingView {
+  state: CircleState;
+  waiting: {
+    id: number; state: string; card: string; requestId: number | null;
+    /** What a backup maker is paid; "0" for an unpaid notice. */
+    amount: string;
+    /** No promise was kept for this miss: a volunteer makes it, for nothing. */
+    unpaid: boolean;
+    /** Unpaid notices: the key a volunteer seals to, and once made, the piece. */
+    backupKey?: Hex;
+    piece?: { tag: string; body: Hex } | null;
+  }[];
+}
+
+export interface MineView {
+  memberId: number;
+  state: string;
+  promise: CircleView["promise"];
+  waiting: null | {
+    id: number; state: string; requestId: number | null; backupKey: Hex; amount: string; unpaid: boolean;
+    payout: { id: number; state: string; amount: string } | null;
+  };
+}
+
+export interface ShowedUpStatement {
+  version: 1; circleId: string; ik: Hex; handle: string; sealedAt: number; record: Hex; hubPublicKey: Hex; signature: Hex;
+}
+
+export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)) {
+  const base = baseUrl.replace(/\/$/, "");
+  async function call<T>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
+    const res = await fetchImpl(base + path, {
+      method,
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(res.status, json.error ?? res.statusText);
+    return json as T;
+  }
+  const get = <T>(p: string) => call<T>("GET", p);
+  const post = <T>(p: string, b: unknown = {}) => call<T>("POST", p, b);
+  const del = <T>(p: string, b: unknown = {}) => call<T>("DELETE", p, b);
+
+  return {
+    health: () => get<{ ok: boolean }>("/health"),
+    registerDeliverer: (b: { handle: string; displayName: string; x25519PublicKey: Hex; signingPublicKey: Hex }) =>
+      post<{ id: number }>("/deliverers", b),
+    profile: (handle: string) => get<Profile>(`/deliverers/@${handle}`),
+    reviews: (handle: string) => get<ReviewsPage>(`/deliverers/@${handle}/reviews`),
+    inbox: (delivererId: number) => get<AnyRequestView[]>(`/deliverers/${delivererId}/inbox`),
+    addSlots: (delivererId: number, slots: { slot: number; paymentHash: Hex }[], signature: Hex) =>
+      post<{ added: number; available: number }>(`/deliverers/${delivererId}/slots`, { slots, signature }),
+    createOffer: (b: {
+      delivererId: number; title: string; description?: string; price: string; deliveryWindowSec: number; pooled?: boolean; goal?: string;
+    }) => post<{ id: number }>("/offers", b),
+    createRequest: (b: { offerId: number; buyerPublicKey: Hex; reviewPublicKey: Hex; requestCiphertext: string }) =>
+      post<PledgeResult>("/requests", b),
+    createPool: (b: { offerId: number; text: string; fundingPeriodSec: number; amount: string; buyerPublicKey: Hex; reviewPublicKey: Hex }) =>
+      post<PledgeResult>("/pools", b),
+    pledge: (id: number, b: { amount: string; buyerPublicKey: Hex; reviewPublicKey: Hex }) => post<PledgeResult>(`/requests/${id}/pledges`, b),
+    leave: (id: number, b: { paymentHash: Hex; signature: Hex }) => post<PoolView>(`/requests/${id}/leave`, b),
+    /** Any request; single and pooled come back in their own shapes (see `kind`). */
+    request: (id: number) => get<AnyRequestView>(`/requests/${id}`) as Promise<any>,
+    pool: (id: number, paymentHash?: Hex) => get<PoolView>(`/requests/${id}${paymentHash ? `?hash=${paymentHash}` : ""}`),
+    events: (id: number) => get<unknown[]>(`/requests/${id}/events`),
+    decline: (id: number) => post<RequestView>(`/requests/${id}/decline`),
+    deliver: (id: number, b: DeliverBody) => post<RequestView>(`/requests/${id}/deliver`, b),
+    deliverPooled: (id: number, b: DeliverPooledBody) => post<PoolView>(`/requests/${id}/deliver`, b),
+    subcontract: (id: number, b: { subHandle: string; margin: string; handoff: string; delegation: Hex }) =>
+      post<RequestView>(`/requests/${id}/subcontract`, b),
+    endSubcontract: (id: number, b: { signature: Hex }) => post<RequestView>(`/requests/${id}/subcontract/end`, b),
+    subHeld: (id: number, b: { signature: Hex }) => post<RequestView>(`/requests/${id}/subcontract/held`, b),
+    subMargin: (id: number, b: { sealedInvoice: string; signature: Hex }) => post<RequestView>(`/requests/${id}/subcontract/margin`, b),
+    async deliverable(id: number): Promise<Uint8Array> {
+      const res = await fetchImpl(`${base}/requests/${id}/deliverable`);
+      if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as any).error ?? res.statusText);
+      return new Uint8Array(await res.arrayBuffer());
+    },
+    receipt: (id: number, paymentHash?: Hex) => get<Receipt>(`/requests/${id}/receipt${paymentHash ? `?hash=${paymentHash}` : ""}`),
+    review: (id: number, b: ReviewBody) => post<Receipt>(`/requests/${id}/review`, b),
+    hub: () => get<{ publicKey: Hex | null; chain: { network: "testnet"; address: string; lock: RecordLock } | null }>("/hub"),
+    onCallFor: (delivererId: number) =>
+      get<(WaitingView & { cid: Hex; name: string; sealBy: number; opensAt: number; sealedKey: string })[]>(`/deliverers/${delivererId}/on-call`),
+    circles: {
+      create: (b: SignedBody) =>
+        post<PromiseResult & { cid: Hex; code: string; honoreeCode: string | null; memberId: number }>("/circles", b),
+      byCode: (code: string) => get<PublicCircleView>(`/circles/c/${code}`),
+      view: (cid: string, member?: number) => get<CircleView>(`/circles/${cid}${member != null ? `?member=${member}` : ""}`),
+      /** The same page for a member who signs: in a letters circle, only writers get the writers' names. */
+      viewAs: (cid: string, b: SignedBody) => post<CircleView>(`/circles/${cid}/view`, b),
+      events: (cid: string) => get<unknown[]>(`/circles/${cid}/events`),
+      join: (cid: string, b: SignedBody) => post<PromiseResult & { memberId: number; recordCount: number; share: number }>(`/circles/${cid}/join`, b),
+      leave: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/leave`, b),
+      cancel: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/cancel`, b),
+      promise: (cid: string, b: SignedBody) => post<PromiseResult>(`/circles/${cid}/promise`, b),
+      me: (cid: string, b: SignedBody) => post<MineView>(`/circles/${cid}/me`, b),
+      draw: (cid: string) => get<DrawView>(`/circles/${cid}/draw`),
+      onion: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/onion`, b),
+      round: (cid: string, j: number, b: SignedBody) => post<{ ok: true; outputHash: Hex }>(`/circles/${cid}/rounds/${j}`, b),
+      go: (cid: string, b: SignedBody) => post<{ ok: true; locked: boolean }>(`/circles/${cid}/go`, b),
+      lock: (cid: string) => get<LockView>(`/circles/${cid}/lock`),
+      cards: (cid: string) => get<{ cards: string[] }>(`/circles/${cid}/cards`),
+      postCard: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/cards`, b),
+      pieces: (cid: string) => get<{ pieces: { tag: string; body: string }[] }>(`/circles/${cid}/pieces`),
+      postPiece: (cid: string, b: SignedBody) => post<{ ok: true; sealedAt: number }>(`/circles/${cid}/pieces`, b),
+      async body(cid: string, sha256: string): Promise<Uint8Array> {
+        const res = await fetchImpl(`${base}/circles/${cid}/bodies/${sha256.replace(/^0x/, "")}`);
+        if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as any).error ?? res.statusText);
+        return new Uint8Array(await res.arrayBuffer());
+      },
+      opening: (cid: string) =>
+        get<{ openingPrivate: Hex | null; openingPublic: Hex; backups: { requestId: number; preimage: Hex }[] }>(`/circles/${cid}/opening`),
+      waiting: (cid: string) => get<WaitingView>(`/circles/${cid}/waiting`),
+      postWaiting: (cid: string, b: SignedBody) => post<{ waitingId: number; unpaid: boolean }>(`/circles/${cid}/waiting`, b),
+      volunteer: (cid: string, waitingId: number, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/waiting/${waitingId}/volunteer`, b),
+      take: (cid: string, waitingId: number, b: SignedBody) =>
+        post<{ requestId: number; slot: number; paymentHash: Hex; deliveryDeadline: number; backupKey: Hex }>(`/circles/${cid}/waiting/${waitingId}/take`, b),
+      waitingPayout: (cid: string, b: SignedBody) => post<{ payoutId: number; amount: string }>(`/circles/${cid}/waiting-payout`, b),
+      pot: (cid: string, b: SignedBody) => post<{ payoutId: number; amount: string }>(`/circles/${cid}/pot`, b),
+      potView: (cid: string) => get<{ amount: string; kept: number; payout: { state: string; amount: string } | null }>(`/circles/${cid}/pot`),
+      addOnCall: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/on-call`, b),
+      removeOnCall: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/on-call/remove`, b),
+      showedUp: (cid: string, b: SignedBody) => post<ShowedUpStatement>(`/circles/${cid}/showed-up`, b),
+      chipIn: (cid: string, b: SignedBody) => post<{ requestId: number }>(`/circles/${cid}/chip-in`, b),
+      shelf: (cid: string) => get<{ bucket: number; items: { id: number; body: Hex; postedAt: number }[] }>(`/circles/${cid}/shelf`),
+      postShelf: (cid: string, b: SignedBody) => post<{ id: number }>(`/circles/${cid}/shelf`, b),
+      removeShelf: (cid: string, id: number, b: SignedBody) => del<{ ok: true }>(`/circles/${cid}/shelf/${id}`, b),
+      notes: (cid: string) => get<{ notes: string[] }>(`/circles/${cid}/notes`),
+      postNote: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/notes`, b),
+      next: (cid: string) => get<{ notice: string | null }>(`/circles/${cid}/next`),
+      postNext: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/next`, b),
+      letters: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/letters`, b),
+      invites: (cid: string) => get<{ invites: string[] }>(`/circles/${cid}/invites`),
+      birthday: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/birthday`, b),
+      /** A backup maker's thank-you notes for one backup they made. */
+      thanks: (requestId: number) => get<{ cid: Hex; notes: string[] }>(`/requests/${requestId}/thanks`),
+    },
+  };
+}
+
+export type HandoverApi = ReturnType<typeof createApi>;
+
+// Base64 without Buffer, so this file runs in the browser.
+export function toBase64(b: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export function fromBase64(s: string): Uint8Array {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
