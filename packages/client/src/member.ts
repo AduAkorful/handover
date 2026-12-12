@@ -756,6 +756,67 @@ export class Member {
     return new Buyer(this.api, this.store, this.payer).open(ci.requestId);
   }
 
+  // ---------- commission your piece (§4.9.4) ----------
+
+  /**
+   * Ask a maker for this member's piece: an ordinary request, paid on delivery. The maker reads
+   * `text` (whatever is pasted in, the card included) but never learns the circle or the person.
+   * Only offers due at least 12 hours before sealing closes, since the promise rests on sealing.
+   */
+  async commission(p: { handle: string; offerId: number; text: string }) {
+    const v = await this.view();
+    if (v.settings.who !== "loop") throw new Error("commissions are for loop circles; in letters, write your own");
+    if (!["OPEN", "DRAWING", "MAKING"].includes(v.state)) throw new Error("sealing has closed");
+    const profile = await this.api.profile(p.handle);
+    const offer = profile.offers.find((o) => o.id === p.offerId && !o.pooled);
+    if (!offer) throw new Error(`@${p.handle} has no offer ${p.offerId} for one person`);
+    const dueBy = this.now() + offer.delivery_window * 1000;
+    const latest = v.sealBy - COMMISSION_MARGIN_MS;
+    if (dueBy > latest)
+      throw new Error(`@${p.handle} would be due ${new Date(dueBy).toISOString()}; a commission must be due at least 12 hours before sealing closes (${new Date(latest).toISOString()})`);
+    const r = await new Buyer(this.api, this.store, this.payer).ask(p);
+    await this.payer.pay(r.invoice);
+    this.s.commissions = [...(this.s.commissions ?? []), r.requestId];
+    await this.persist();
+    return r;
+  }
+
+  /** "Seal it for your person": opens the delivered commission and seals it as this member's piece. */
+  async sealCommission(requestId: number, meta: { name?: string; type?: string; hint?: cc.Hint } = {}) {
+    if (!this.s.commissions?.includes(requestId)) throw new Error("that isn't one of your commissions");
+    const opened = await new Buyer(this.api, this.store, this.payer).open(requestId);
+    return this.seal({ content: opened.data, ...meta });
+  }
+
+  /** Pot rule, after the opening: the host is paid every kept promise, whole. */
+  async claimPot() {
+    if (!this.opts.invoicer) throw new Error("no wallet to be paid into");
+    const { amount } = await this.api.circles.potView(this.cid);
+    if (amount === "0") throw new Error("the pot is empty");
+    const invoice = await this.opts.invoicer.invoice({
+      amount: BigInt(amount), preimage: toHex(cc.newSecret32()), currency: this.opts.currency ?? "Fibt", description: `Pot, circle ${this.cid}`,
+    });
+    return this.api.circles.pot(this.cid, await this.signed("pot", { invoice }));
+  }
+
+  /** Proof you showed up: the hub's signed statement, checked against its published key and this circle's record. */
+  async showedUp(): Promise<ShowedUpStatement> {
+    const s = await this.api.circles.showedUp(this.cid, await this.signed("showed-up", {}));
+    const { publicKey } = await this.api.hub();
+    const ok = await cc.verifyShowedUp(s as cc.ShowedUp, publicKey ?? undefined);
+    if (!ok.ok) throw new VerificationError(`the statement doesn't check: ${ok.reason}`);
+    if (s.ik !== this.s.ik.publicKey || s.circleId !== this.cid) throw new VerificationError("the statement is about someone else");
+    this.s.showedUp = s;
+    await this.persist();
+    return s;
+  }
+
+  /** This membership's part of a record presented to a new circle: the statement, and a signature over the new circle and key. */
+  async recordEntry(newCid: string, newIk: Hex): Promise<RecordEntry> {
+    const statement = this.s.showedUp ?? (await this.showedUp());
+    return { statement, sig: await sign(this.s.ivk, cc.recordMessage({ circleId: newCid, ik: newIk })) };
+  }
+
   // ---------- signing ----------
 
   private signed(action: string, payload: unknown) {
