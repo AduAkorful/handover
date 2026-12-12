@@ -603,6 +603,90 @@ export class Member {
     return maker.deliver(requestId, { data });
   }
 
+  // ---------- the opening ----------
+
+  /** At the opening: check the released key against the record, then open every piece and backup for this member. */
+  async open(): Promise<OpenedPiece[]> {
+    const v = await this.view();
+    if (v.state !== "OPENED") throw new Error("not open yet");
+    const op = await this.api.circles.opening(this.cid);
+    const rho = v.settings.who === "one" ? v.openingPublic! : (await this.checkHat()).lock.openingPublic;
+    if (!op.openingPrivate || !(await cc.openingKeyMatches(op.openingPrivate, rho)))
+      throw new VerificationError("the opening key isn't the one in the record");
+    const opening = { publicKey: rho, privateKey: op.openingPrivate };
+    const own = await this.receivingKey();
+    const out: OpenedPiece[] = [];
+    if (own) {
+      const { pieces } = await this.api.circles.pieces(this.cid);
+      const tags = pieces.map((p) => fromBase64(p.tag));
+      for (const t of await cc.findMyTags(own, tags, this.cid)) {
+        const body = await this.api.circles.body(this.cid, t.bodySha256);
+        if (toHex(await sha256(body)) !== t.bodySha256) throw new VerificationError("a piece's body isn't the one its tag names");
+        const { header, content } = await cc.openPiece(own, opening, this.cid, tags[t.index], body);
+        out.push({
+          name: header.name, type: header.type, content, hint: t.hint, from: await this.checkGiver(v, own.publicKey, header, content, t.hint),
+          ...(v.settings.names === "never" && header.reply ? { reply: header.reply } : {}),
+        });
+      }
+    }
+    if (this.s.backup?.waitingId && this.s.backup.requestId == null) {
+      const made = await this.volunteered(opening);
+      if (made) out.push(made);
+    }
+    if (this.s.backup?.requestId != null && (await this.api.request(this.s.backup.requestId)).state === "DELIVERED") {
+      const opened = await new Buyer(this.api, this.store, this.payer).open(this.s.backup.requestId);
+      const s = await this.store.get<BuyerRequestSecrets>(KEYS.request(this.s.backup.requestId));
+      out.push({ content: opened.data, backup: { requestId: this.s.backup.requestId, handle: s!.handle } });
+    }
+    if (this.s.role === "honoree" && v.chipIn?.state === "DELIVERED") out.push(await this.openGift(v.chipIn.requestId, opening));
+    return out;
+  }
+
+  /** An unpaid notice that a volunteer made: their piece is sealed to this member's backup key and the opening key. */
+  private async volunteered(opening: KeyPair): Promise<OpenedPiece | null> {
+    const w = (await this.api.circles.waiting(this.cid)).waiting.find((x) => x.id === this.s.backup!.waitingId);
+    if (!w?.unpaid || !w.piece) return null;
+    if (w.backupKey !== this.s.backup!.b.publicKey) throw new VerificationError("the hub has another backup key for you");
+    const tag = fromBase64(w.piece.tag);
+    const body = await this.api.circles.body(this.cid, w.piece.body);
+    if (!sameSha(await sha256(body), w.piece.body)) throw new VerificationError("the backup's body isn't the one the hub named");
+    const v = await this.view();
+    const { header, content } = await cc.openPiece(this.s.backup!.b, opening, this.cid, tag, body);
+    return {
+      name: header.name, type: header.type, content, volunteered: true, from: await this.checkGiver(v, this.s.backup!.b.publicKey, header, content),
+      ...(v.settings.names === "never" && header.reply ? { reply: header.reply } : {}),
+    };
+  }
+
+  /** The honoree's gift: W_h opens with their identity key and r, checked against the maker's signature. */
+  private async openGift(requestId: number, opening: KeyPair): Promise<OpenedPiece> {
+    const pool = await this.api.pool(requestId);
+    const profile = await this.api.profile(pool.deliverer.handle);
+    if (profile.x25519PublicKey !== pool.deliverer.x25519PublicKey || profile.signingPublicKey !== pool.deliverer.signingPublicKey)
+      throw new VerificationError("the gift and its maker's page show different keys");
+    if (!pool.gift) throw new VerificationError("the hub sent no key for your gift");
+    const blob = await this.api.deliverable(requestId);
+    const wrapped = fromBase64(pool.gift.wrappedKey);
+    const msg = await cc.giftMessage({
+      circleId: this.cid, requestId, ciphertextSha256: toHex(await sha256(blob)), wrappedKey: wrapped, honoreeIK: this.s.ik.publicKey, openingPublic: opening.publicKey,
+    });
+    if (!(await verify(pool.deliverer.signingPublicKey, msg, pool.gift.commitment)))
+      throw new VerificationError("the gift, or its key, isn't the one the maker signed for you");
+    try {
+      const ck = await cc.unwrapForHonoree(this.s.ik, opening, pool.deliverer.x25519PublicKey, this.cid, requestId, wrapped);
+      return { content: await openPooled(ck, requestId, blob), gift: { requestId, handle: pool.deliverer.handle } };
+    } catch {
+      throw new VerificationError("the gift could not be opened");
+    }
+  }
+
+  private async checkGiver(v: CircleView, recipient: Hex, header: cc.PieceHeader, content: Uint8Array, hint?: cc.Hint) {
+    if (!header.giver) return undefined;
+    const msg = await cc.pieceSigMessage({ circleId: this.cid, recipient, content, hint });
+    if (!(await verify(header.giver.ivk, msg, header.giver.sig))) throw new VerificationError("the maker's signature on a piece doesn't match");
+    return { ivk: header.giver.ivk, handle: v.members.find((m) => m.ivk === header.giver!.ivk)?.handle ?? null, sig: header.giver.sig, recipient };
+  }
+
   // ---------- signing ----------
 
   private signed(action: string, payload: unknown) {
