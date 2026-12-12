@@ -1,0 +1,60 @@
+{"at":"2026-12-07T21:11:04.604Z","case":"happy","i":1,"ok":true,"request":1,"held_ms":2044,"deliver_to_settled_ms":2043,"hold_hours":318.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:11:08.721Z","case":"happy","i":2,"ok":true,"request":2,"held_ms":2030,"deliver_to_settled_ms":2041,"hold_hours":230.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:11:12.807Z","case":"happy","i":3,"ok":true,"request":3,"held_ms":2027,"deliver_to_settled_ms":2045,"hold_hours":242.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:11:16.894Z","case":"happy","i":4,"ok":true,"request":4,"held_ms":2034,"deliver_to_settled_ms":2043,"hold_hours":146.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:11:20.986Z","case":"happy","i":5,"ok":true,"request":5,"held_ms":2031,"deliver_to_settled_ms":2041,"hold_hours":222.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:11:28.064Z","case":"decline","i":1,"ok":true,"request":1,"release_ms":2038,"release_reason":"declined"}
+{"at":"2026-12-07T21:11:32.166Z","case":"decline","i":2,"ok":true,"request":2,"release_ms":2034,"release_reason":"declined"}
+{"at":"2026-12-07T21:11:36.243Z","case":"decline","i":3,"ok":true,"request":3,"release_ms":2033,"release_reason":"declined"}
+{"at":"2026-12-07T21:11:40.320Z","case":"deadline","i":1,"ok":true,"request":4,"release_reason":"deadline"}
+{"at":"2026-12-07T21:12:42.227Z","case":"deadline","i":2,"ok":true,"request":5,"release_reason":"deadline"}
+{"at":"2026-12-07T21:13:44.600Z","case":"restart","i":1,"ok":true,"request":6,"state_while_down":"PAYING_OUT","paid":"1000000000"}
+{"at":"2026-12-07T21:13:52.179Z","case":"restart","i":2,"ok":true,"request":7,"state_while_down":"PAYING_OUT","paid":"1000000000"}
+{"at":"2026-12-07T21:22:29.041Z","case":"happy","i":1,"ok":true,"request":1,"held_ms":2034,"deliver_to_settled_ms":2070,"hold_hours":162.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:22:33.183Z","case":"happy","i":2,"ok":true,"request":2,"held_ms":2032,"deliver_to_settled_ms":2057,"hold_hours":170.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:22:37.293Z","case":"happy","i":3,"ok":true,"request":3,"held_ms":2031,"deliver_to_settled_ms":2053,"hold_hours":150.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:22:41.395Z","case":"happy","i":4,"ok":true,"request":4,"held_ms":2025,"deliver_to_settled_ms":2054,"hold_hours":74.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:22:45.490Z","case":"happy","i":5,"ok":true,"request":5,"held_ms":2029,"deliver_to_settled_ms":2080,"hold_hours":30.7,"paid":"1000000000"}
+{"at":"2026-12-07T21:22:49.620Z","case":"decline","i":1,"ok":true,"request":6,"release_ms":2030,"release_reason":"declined"}
+{"at":"2026-12-07T21:22:53.196Z","case":"decline","i":2,"ok":true,"request":7,"release_ms":2030,"release_reason":"declined"}
+{"at":"2026-12-07T21:22:57.268Z","case":"decline","i":3,"ok":true,"request":8,"release_ms":2029,"release_reason":"declined"}
+{"at":"2026-12-07T21:23:01.343Z","case":"deadline","i":1,"ok":true,"request":9,"release_reason":"deadline"}
+{"at":"2026-12-07T21:24:03.732Z","case":"deadline","i":2,"ok":true,"request":10,"release_reason":"deadline"}
+{"at":"2026-12-07T21:25:05.616Z","case":"restart","i":1,"ok":true,"request":11,"state_while_down":"PAYING_OUT","paid":"1000000000"}
+{"at":"2026-12-07T21:25:13.212Z","case":"restart","i":2,"ok":true,"request":12,"state_while_down":"PAYING_OUT","paid":"1000000000"}
+{"at":"2026-12-07T21:32:51.111Z","case":"happy","i":1,"ok":true,"request":1,"held_ms":2028,"deliver_to_settled_ms":2077,"hold_hours":18.7,"paid":"1000000000","review_verified":true,"reviews_on_page":1}
+{"at":"2026-12-07T21:32:55.246Z","case":"happy","i":2,"ok":true,"request":2,"held_ms":2024,"deliver_to_settled_ms":2059,"hold_hours":102.7,"paid":"1000000000","review_verified":true,"reviews_on_page":2}
+{"at":"2026-12-07T21:32:59.349Z","case":"happy","i":3,"ok":true,"request":3,"held_ms":2026,"deliver_to_settled_ms":2066,"hold_hours":322.7,"paid":"1000000000","review_verified":true,"reviews_on_page":3}
+{"at":"2026-12-07T21:33:03.457Z","case":"happy","i":4,"ok":true,"request":4,"held_ms":2022,"deliver_to_settled_ms":2065,"hold_hours":262.7,"paid":"1000000000","review_verified":true,"reviews_on_page":4}
+{"at":"2026-12-07T21:33:07.565Z","case":"happy","i":5,"ok":false,"error":"timed out: buyer balance settled"}
+{"at":"2026-12-07T21:33:41.980Z","case":"decline","i":1,"ok":false,"error":"send_payment: Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 1000000000"}
+{"at":"2026-12-07T21:33:42.000Z","case":"decline","i":2,"ok":false,"error":"send_payment: Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 1000000000"}
+{"at":"2026-12-07T21:33:42.019Z","case":"decline","i":3,"ok":false,"error":"send_payment: Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 1000000000"}
+{"at":"2026-12-07T21:33:42.040Z","case":"deadline","i":1,"ok":false,"error":"send_payment: Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 1000000000"}
+{"at":"2026-12-07T21:33:42.060Z","case":"deadline","i":2,"ok":false,"error":"send_payment: Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 1000000000"}
+{"at":"2026-12-07T21:33:42.080Z","case":"restart","i":1,"ok":false,"error":"send_payment: Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 1000000000"}
+{"at":"2026-12-07T21:33:42.100Z","case":"restart","i":2,"ok":false,"error":"send_payment: Send payment error: Failed to build route, Insufficient balance: max outbound liquidity 0 is insufficient, required amount: 1000000000"}
+{"at":"2026-12-07T21:34:08.177Z","case":"happy","i":1,"ok":true,"request":1,"held_ms":2030,"deliver_to_settled_ms":2080,"hold_hours":282.7,"paid":"1000000000","review_verified":true,"reviews_on_page":1}
+{"at":"2026-12-07T21:34:12.318Z","case":"happy","i":2,"ok":true,"request":2,"held_ms":2026,"deliver_to_settled_ms":2064,"hold_hours":50.7,"paid":"1000000000","review_verified":true,"reviews_on_page":2}
+{"at":"2026-12-07T21:34:16.427Z","case":"happy","i":3,"ok":true,"request":3,"held_ms":2025,"deliver_to_settled_ms":2066,"hold_hours":326.7,"paid":"1000000000","review_verified":true,"reviews_on_page":3}
+{"at":"2026-12-07T21:34:20.536Z","case":"happy","i":4,"ok":true,"request":4,"held_ms":2025,"deliver_to_settled_ms":2065,"hold_hours":94.7,"paid":"1000000000","review_verified":true,"reviews_on_page":4}
+{"at":"2026-12-07T21:34:24.647Z","case":"happy","i":5,"ok":true,"request":5,"held_ms":2024,"deliver_to_settled_ms":2062,"hold_hours":90.7,"paid":"1000000000","review_verified":true,"reviews_on_page":5}
+{"at":"2026-12-07T21:34:28.753Z","case":"decline","i":1,"ok":true,"request":6,"release_ms":2031,"release_reason":"declined"}
+{"at":"2026-12-07T21:34:32.324Z","case":"decline","i":2,"ok":true,"request":7,"release_ms":2024,"release_reason":"declined"}
+{"at":"2026-12-07T21:34:36.390Z","case":"decline","i":3,"ok":true,"request":8,"release_ms":2027,"release_reason":"declined"}
+{"at":"2026-12-07T21:34:40.461Z","case":"deadline","i":1,"ok":true,"request":9,"release_reason":"deadline"}
+{"at":"2026-12-07T21:35:42.840Z","case":"deadline","i":2,"ok":true,"request":10,"release_reason":"deadline"}
+{"at":"2026-12-07T21:36:44.696Z","case":"restart","i":1,"ok":true,"request":11,"state_while_down":"PAYING_OUT","paid":"1000000000","review_verified":true,"reviews_on_page":6}
+{"at":"2026-12-07T21:36:52.299Z","case":"restart","i":2,"ok":true,"request":12,"state_while_down":"PAYING_OUT","paid":"1000000000","review_verified":true,"reviews_on_page":7}
+{"at":"2026-12-07T21:48:30.054Z","case":"happy","i":1,"ok":true,"request":1,"held_ms":2032,"deliver_to_settled_ms":2087,"hold_hours":189.7,"paid":"1000000000","review_verified":true,"reviews_on_page":1}
+{"at":"2026-12-07T21:48:34.215Z","case":"happy","i":2,"ok":true,"request":2,"held_ms":2024,"deliver_to_settled_ms":2069,"hold_hours":29.7,"paid":"1000000000","review_verified":true,"reviews_on_page":2}
+{"at":"2026-12-07T21:48:38.327Z","case":"happy","i":3,"ok":true,"request":3,"held_ms":2025,"deliver_to_settled_ms":2066,"hold_hours":133.7,"paid":"1000000000","review_verified":true,"reviews_on_page":3}
+{"at":"2026-12-07T21:48:42.439Z","case":"happy","i":4,"ok":true,"request":4,"held_ms":2028,"deliver_to_settled_ms":2067,"hold_hours":329.7,"paid":"1000000000","review_verified":true,"reviews_on_page":4}
+{"at":"2026-12-07T21:48:46.555Z","case":"happy","i":5,"ok":true,"request":5,"held_ms":2026,"deliver_to_settled_ms":2569,"hold_hours":245.7,"paid":"1000000000","review_verified":true,"reviews_on_page":5}
+{"at":"2026-12-07T21:48:51.169Z","case":"decline","i":1,"ok":true,"request":6,"release_ms":2028,"release_reason":"declined"}
+{"at":"2026-12-07T21:48:55.245Z","case":"decline","i":2,"ok":true,"request":7,"release_ms":2026,"release_reason":"declined"}
+{"at":"2026-12-07T21:48:59.315Z","case":"decline","i":3,"ok":true,"request":8,"release_ms":2031,"release_reason":"declined"}
+{"at":"2026-12-07T21:49:03.389Z","case":"deadline","i":1,"ok":true,"request":9,"release_reason":"deadline"}
+{"at":"2026-12-07T21:50:06.274Z","case":"deadline","i":2,"ok":true,"request":10,"release_reason":"deadline"}
+{"at":"2026-12-07T21:51:09.666Z","case":"restart","i":1,"ok":true,"request":11,"state_while_down":"PAYING_OUT","paid":"1000000000","review_verified":true,"reviews_on_page":6}
+{"at":"2026-12-07T21:51:17.273Z","case":"restart","i":2,"ok":true,"request":12,"state_while_down":"PAYING_OUT","paid":"1000000000","review_verified":true,"reviews_on_page":7}
