@@ -1,8 +1,8 @@
 # Demo walkthrough: four people on one computer
 
 How to run both demos from the spec (§1) in the web app, with four browser profiles and
-the test clock. Draft, 2026-12-08. The first demo has been walked through end to end; the
-second has not yet (see the notes at the end).
+the test clock. Both demos have been walked through end to end in the app's built-in
+browser.
 
 ## Before you start
 
