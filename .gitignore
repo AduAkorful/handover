@@ -1,0 +1,14 @@
+# Research and planning docs stay local
+plans/
+
+# Downloaded binaries and local node state
+infra/local/bin/
+infra/local/downloads/
+infra/local/nodes/
+*.log
+
+# JS
+node_modules/
+
+# Backend local data
+apps/backend/data/
