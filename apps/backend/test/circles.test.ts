@@ -526,3 +526,251 @@ test("http: create, the join page, a signed join, and errors as status codes", a
   }
 });
 
+// ---------- backups, payouts, makers on call, showed up (§4.8, §4.9.5, §4.9.6) ----------
+
+// D8: a kept promise goes on whole; the 10% fee is only on paid work (requests).
+const PAYOUT = PROMISE;
+// The fake node stamps invoices with the wall clock; the test clock runs days ahead.
+const inv = (amount: bigint) => `del:${JSON.stringify({ hash: toHex(randomBytes(32)), amount: amount.toString(), expiry: 30 * 86400 })}`;
+
+/** A maker with a deliverer key, slots on their node and an offer. */
+async function maker(handle: string) {
+  const x = await generateX25519(), sk = await generateEd25519();
+  const id = requests.registerDeliverer({ handle, displayName: handle, x25519PublicKey: x.publicKey, signingPublicKey: sk.publicKey }).id;
+  const seed = new Uint8Array(randomBytes(32));
+  const slots = slotHashes(seed, 0, 3);
+  for (const s of slots) fiber.deliverer.set(s.paymentHash, slotSecret(seed, s.slot));
+  await requests.addSlots(id, slots, await sign(sk, slotBatchMessage(slots)));
+  requests.createOffer({ delivererId: id, title: "Zines", price: "100000000", deliveryWindowSec: 3600 });
+  return { id, handle, x, sk };
+}
+type Maker = Awaited<ReturnType<typeof maker>>;
+
+/** Everyone seals except `misser`; sealing closes. Returns who is left waiting. */
+async function oneMiss(n: number, over: Record<string, unknown> = {}) {
+  const { c, ps } = await fullCircle(n, over);
+  await advance(DAY);
+  const { final } = await runDraw(c.cid, ps);
+  const to = pairs(ps, final);
+  const misser = ps[n - 1];
+  for (const p of ps) if (p !== misser) await sealFor(p, to.get(p)!, c.cid, `for ${to.get(p)!.handle}`);
+  await advance(3 * DAY);
+  return { c, ps, to, misser, waiter: to.get(misser)! };
+}
+
+async function postWaiting(cid: string, p: Person) {
+  const backup = await generateX25519(), review = await generateEd25519();
+  const r = await svc.postWaiting(cid, await signed(p, cid, "waiting", {
+    drawPrivate: p.draw.privateKey, card: b64(randomBytes(12 + cc.CARD_BYTES + 16)), backupKey: backup.publicKey, reviewKey: review.publicKey,
+  }));
+  return { ...r, backup, review };
+}
+
+async function take(cid: string, waitingId: number, m: Maker, by?: Person) {
+  const payload = JSON.stringify({ waitingId, delivererId: m.id });
+  const makerSig = await sign(m.sk, await cc.actionMessage({ circleId: cid, action: "take", body: te.encode(payload), time: clock }));
+  const env = by ? await signed(by, cid, "take", JSON.parse(payload)) : { payload, time: clock, sig: makerSig };
+  return svc.take(cid, waitingId, { ...env, payload, makerSig });
+}
+
+async function deliverBackup(m: Maker, t: { requestId: number; paymentHash: Hex; backupKey: Hex }, review: KeyPair, text: string) {
+  const preimage = fiber.deliverer.get(t.paymentHash)!;
+  const ciphertext = Buffer.from(await sealDeliverable(m.x, t.backupKey, preimage, te.encode(text)));
+  const commitment = await sign(m.sk, await commitmentMessage({
+    requestId: t.requestId, paymentHash: t.paymentHash, ciphertext, buyerPublicKey: t.backupKey, reviewPublicKey: review.publicKey,
+  }));
+  const payoutInvoice = `del:${JSON.stringify({ hash: t.paymentHash, amount: PAYOUT.toString() })}`;
+  await requests.deliver(t.requestId, { payoutInvoice, ciphertext, commitment });
+  return ciphertext;
+}
+
+const waitingRow = (id: number) => svc.db.prepare("select * from waiting where id = ?").get(id) as any;
+
+test("backup: the person waiting proves it, a member who sealed takes it, is paid on delivery, and it opens at the opening", async () => {
+  const { c, ps, misser, waiter } = await oneMiss(4);
+  assert.equal(circleState(c.cid), "BACKUP");
+  assert.equal(promiseOf(misser).state, "KEPT");
+
+  // Nobody else can claim a backup: a member whose piece came, or a key from outside the draw.
+  const got = ps.find((p) => p !== waiter)!;
+  await assert.rejects(postWaiting(c.cid, got), /a piece was sealed for you/);
+  const outsider = { ...got, draw: await generateX25519() };
+  await assert.rejects(postWaiting(c.cid, outsider), /isn't in this circle's draw/);
+
+  const w = await postWaiting(c.cid, waiter);
+  await assert.rejects(postWaiting(c.cid, waiter), /already asked/);
+  const list = svc.waitingList(c.cid);
+  assert.equal(list.waiting.length, 1);
+  assert.equal(list.waiting[0].amount, PAYOUT.toString());
+  assert.equal(list.waiting[0].unpaid, false);
+  assert.ok(!JSON.stringify(list).includes(waiter.draw.publicKey) && !("member_id" in list.waiting[0]));
+
+  const m1 = await maker("maker_one");
+  await assert.rejects(take(c.cid, w.waitingId, m1, misser), /whose piece is sealed/);
+  await assert.rejects(take(c.cid, w.waitingId, m1, waiter), /your own backup/);
+  await assert.rejects(take(c.cid, w.waitingId, m1), /not on call/);
+  const giver = ps.find((p) => p !== misser && p !== waiter)!;
+  const other = await maker("maker_two");
+  // The maker's own key must agree: a member can't sign someone else up.
+  await assert.rejects(svc.take(c.cid, w.waitingId, { ...(await signed(giver, c.cid, "take", { waitingId: w.waitingId, delivererId: other.id })), makerSig: `0x${"00".repeat(64)}` }), /makerSig/);
+
+  const t = await take(c.cid, w.waitingId, m1, giver);
+  assert.equal(t.backupKey, w.backup.publicKey);
+  assert.equal(waitingRow(w.waitingId).state, "TAKEN");
+  assert.equal(promiseOf(misser).state, "PAYING_ON");
+  const fourth = ps.find((p) => p !== misser && p !== waiter && p !== giver)!;
+  await assert.rejects(take(c.cid, w.waitingId, other, fourth), /no longer open/);
+
+  await deliverBackup(m1, t, w.review, "A backup zine");
+  await drain();
+  assert.equal(promiseOf(misser).state, "PAID_ON");
+  assert.equal(waitingRow(w.waitingId).state, "DELIVERED");
+  // The maker is paid now; the key to the piece waits for the opening.
+  assert.equal(fiber.payments.get(t.paymentHash)!.status, "Success");
+  assert.equal(requests.view(t.requestId).preimage, null);
+  assert.throws(() => requests.receipt(t.requestId), /opening/);
+
+  await advance(2 * DAY);
+  assert.equal(circleState(c.cid), "OPENED");
+  const opening = svc.opening(c.cid);
+  assert.equal(opening.backups.length, 1);
+  const stored = readFileSync(requests.blobPath(t.requestId)!);
+  const opened = await openDeliverable(w.backup, m1.x.publicKey, opening.backups[0].preimage, new Uint8Array(stored));
+  assert.equal(td.decode(opened), "A backup zine");
+  assert.ok(requests.view(t.requestId).preimage);
+});
+
+test("backup: while the missed promise is still being kept, the waiting notice is refused with 'ask again'", async () => {
+  const { c, misser, waiter } = await oneMiss(3);
+  const pr = promiseOf(misser);
+  svc.db.prepare("update promises set state = 'KEEPING' where id = ?").run(pr.id);
+  await assert.rejects(postWaiting(c.cid, waiter), (e: any) => e.status === 503 && /ask again shortly/.test(e.message));
+  svc.db.prepare("update promises set state = 'KEPT' where id = ?").run(pr.id);
+  const w = await postWaiting(c.cid, waiter);
+  assert.equal(waitingRow(w.waitingId).promise_id, pr.id);
+});
+
+test("backup: if nobody takes it, the person waiting is paid the whole kept promise", async () => {
+  const { c, misser, waiter } = await oneMiss(3);
+  const w = await postWaiting(c.cid, waiter);
+  await advance(2 * DAY - HOUR);
+  assert.equal(circleState(c.cid), "WAITING");
+  assert.equal(waitingRow(w.waitingId).state, "OWED");
+  await assert.rejects(svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice: inv((PROMISE * 9n) / 10n) })), /amount must be/);
+  await assert.rejects(svc.waitingPayout(c.cid, await signed(misser, c.cid, "waiting-payout", { invoice: inv(PAYOUT) })), /not waiting/);
+  const r = await svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice: inv(PAYOUT) }));
+  assert.equal(r.amount, PAYOUT.toString());
+  await drain();
+  assert.equal(waitingRow(w.waitingId).state, "PAID");
+  assert.equal(promiseOf(misser).state, "PAID_ON");
+  const me = await svc.mine(c.cid, await signed(waiter, c.cid, "mine", {}));
+  assert.equal(me.waiting!.payout!.state, "PAID");
+});
+
+test("backup: a failed payout leaves the promise kept and the person owed again", async () => {
+  const { c, misser, waiter } = await oneMiss(3);
+  const w = await postWaiting(c.cid, waiter);
+  await advance(2 * DAY - HOUR);
+  fiber.payoutMode = "fail";
+  const invoice = inv(PAYOUT);
+  await svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice }));
+  await drain(8);
+  assert.equal(waitingRow(w.waitingId).state, "OWED");
+  assert.equal(promiseOf(misser).state, "KEPT");
+  fiber.payoutMode = "succeed";
+  const again = inv(PAYOUT);
+  await assert.rejects(svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice })), /used before/);
+  await svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice: again }));
+  await drain();
+  assert.equal(waitingRow(w.waitingId).state, "PAID");
+});
+
+test("backup: a backup that isn't delivered in time is open again for someone else", async () => {
+  const { c, ps, misser, waiter } = await oneMiss(4);
+  const w = await postWaiting(c.cid, waiter);
+  const m1 = await maker("maker_one");
+  const giver = ps.find((p) => p !== misser && p !== waiter)!;
+  const t = await take(c.cid, w.waitingId, m1, giver);
+  // The engine runs on the wall clock: move this request's deadline into the past.
+  svc.db.prepare("update requests set delivery_deadline = ? where id = ?").run(Date.now() - 1, t.requestId);
+  await drain();
+  assert.equal(promiseOf(misser).state, "KEPT");
+  assert.equal(waitingRow(w.waitingId).state, "WAITING");
+  assert.equal(svc.waitingList(c.cid).waiting[0].requestId, null);
+});
+
+test("pot: after the opening the host is paid every kept promise, whole", async () => {
+  const { c, ps, misser } = await oneMiss(3, { settings: { ...LOOP, miss: "pot" }, opensAt: clock + 5 * DAY });
+  const host = ps[0];
+  await assert.rejects(svc.setPot(c.cid, await signed(host, c.cid, "pot", { invoice: inv(PAYOUT) })), /after the opening/);
+  await advance(DAY);
+  assert.equal(circleState(c.cid), "OPENED");
+  await assert.rejects(svc.setPot(c.cid, await signed(ps[1], c.cid, "pot", { invoice: inv(PAYOUT) })), /only the host/);
+  await svc.setPot(c.cid, await signed(host, c.cid, "pot", { invoice: inv(PAYOUT) }));
+  await drain();
+  assert.equal(promiseOf(misser).state, "PAID_ON");
+  await assert.rejects(svc.setPot(c.cid, await signed(host, c.cid, "pot", { invoice: inv(PAYOUT) })), /empty/);
+});
+
+test("on call: the host lists a maker, who sees the notice (never the members) and can take it", async () => {
+  const { c: made, ps } = await fullCircle(4);
+  const host = ps[0];
+  const m = await maker("on_call");
+  const sealedKey = b64(randomBytes(32 + 12 + 32 + 16));
+  await assert.rejects(svc.addOnCall(made.cid, await signed(ps[1], made.cid, "on-call", { handle: "on_call", sealedKey })), /host/);
+  await assert.rejects(svc.addOnCall(made.cid, await signed(host, made.cid, "on-call", { handle: "nobody", sealedKey })), /not found/);
+  await svc.addOnCall(made.cid, await signed(host, made.cid, "on-call", { handle: "on_call", sealedKey }));
+  assert.equal(svc.onCallFor(m.id).length, 1);
+  assert.equal(svc.onCallFor(m.id)[0].sealedKey, sealedKey);
+  assert.ok(!JSON.stringify(svc.onCallFor(m.id)).includes(ps[1].handle));
+
+  await advance(DAY);
+  const { final } = await runDraw(made.cid, ps);
+  const to = pairs(ps, final);
+  const misser = ps[3];
+  for (const p of ps) if (p !== misser) await sealFor(p, to.get(p)!, made.cid, "x");
+  await advance(3 * DAY);
+  const w = await postWaiting(made.cid, to.get(misser)!);
+  assert.equal(svc.onCallFor(m.id)[0].waiting.length, 1);
+  const t = await take(made.cid, w.waitingId, m);
+  assert.ok(t.requestId);
+  assert.equal(waitingRow(w.waitingId).state, "TAKEN");
+
+  await svc.removeOnCall(made.cid, await signed(host, made.cid, "on-call-remove", { handle: "on_call" }));
+  assert.equal(svc.onCallFor(m.id).length, 0);
+});
+
+test("showed up: the hub signs a statement for a member who sealed in time, and nobody else", async () => {
+  const { c, ps, misser } = await oneMiss(3);
+  const sealer = ps.find((p) => p !== misser)!;
+  const s = await svc.showedUp(c.cid, await signed(sealer, c.cid, "showed-up", {}));
+  assert.equal(s.ik, sealer.ik.publicKey);
+  assert.equal(s.record, svc.circle(c.cid).record);
+  assert.deepEqual(await cc.verifyShowedUp(s, hubKey.publicKey), { ok: true });
+  assert.equal((await cc.verifyShowedUp({ ...s, sealedAt: s.sealedAt - 1 }, hubKey.publicKey)).ok, false);
+  assert.equal((await cc.verifyShowedUp(s, (await generateEd25519()).publicKey)).ok, false);
+  await assert.rejects(svc.showedUp(c.cid, await signed(misser, c.cid, "showed-up", {})), /no piece of yours/);
+});
+
+test("promise link: a member whose link lapsed gets a new one before sign-ups close", async () => {
+  const host = await person("host"), ana = await person("ana");
+  const c = await makeCircle(host);
+  await join(c.cid, ana);
+  await assert.rejects(svc.renewPromise(c.cid, await signed(ana, c.cid, "promise", {})), /still live/);
+  fiber.expire(ana.paymentHash!);
+  await drain();
+  assert.equal(promiseOf(ana).state, "ABANDONED");
+  const r = await svc.renewPromise(c.cid, await signed(ana, c.cid, "promise", {}));
+  assert.ok(r.invoice && r.paymentHash !== ana.paymentHash);
+  fiber.buyerPays(r.paymentHash!);
+  await drain();
+  assert.equal(svc.member(ana.id!).state, "IN");
+  await assert.rejects(svc.renewPromise(c.cid, await signed(ana, c.cid, "promise", {})), /already in/);
+});
+
+test("miss rule none is only for circles with no promise", async () => {
+  await assert.rejects(makeCircle(await person("host"), { settings: { ...LOOP, miss: "none" } }), /backup maker or the pot/);
+  const c = await makeCircle(await person("host2"), { settings: { ...LOOP, miss: "none" }, promiseAmount: "0" });
+  assert.ok(c.cid);
+});
+
