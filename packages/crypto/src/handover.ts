@@ -251,3 +251,35 @@ export async function sealWithDeliverableKey(k: Uint8Array, paymentHash: Hex, da
   return seal(key, data, fromHex(paymentHash, 32), nonce);
 }
 
+// ---------- subcontract handoff: deliverer → subcontractor ----------
+
+async function handoffKey(z: Uint8Array, requestId: number, paymentHash: string, domain: string = DOMAIN.handoff) {
+  const ad = concat(u64be(requestId), fromHex(paymentHash, 32));
+  return { key: await hkdf(z, concat(enc.encode(domain), ad)), aad: ad };
+}
+
+export async function sealHandoff(deliverer: KeyPair, subPublic: Hex, requestId: number, paymentHash: Hex, data: Uint8Array, nonce?: Uint8Array) {
+  const { key, aad } = await handoffKey(await sharedSecret(deliverer, subPublic), requestId, paymentHash);
+  return seal(key, data, aad, nonce);
+}
+
+export async function openHandoff(sub: KeyPair, delivererPublic: Hex, requestId: number, paymentHash: Hex, sealed: Uint8Array) {
+  const { key, aad } = await handoffKey(await sharedSecret(sub, delivererPublic), requestId, paymentHash);
+  return open(key, sealed, aad);
+}
+
+/**
+ * The margin invoice, deliverer → subcontractor. Sealed so the hub never learns its amount:
+ * fnn invoices carry no payment secret, so anyone who knows the hash, the payee's node and
+ * the exact amount can pay one. The deliverer releases P_i only for exactly that amount.
+ */
+export async function sealMarginInvoice(deliverer: KeyPair, subPublic: Hex, requestId: number, paymentHash: Hex, invoice: string, nonce?: Uint8Array) {
+  const { key, aad } = await handoffKey(await sharedSecret(deliverer, subPublic), requestId, paymentHash, DOMAIN.marginKey);
+  return seal(key, enc.encode(invoice), aad, nonce);
+}
+
+export async function openMarginInvoice(sub: KeyPair, delivererPublic: Hex, requestId: number, paymentHash: Hex, sealed: Uint8Array) {
+  const { key, aad } = await handoffKey(await sharedSecret(sub, delivererPublic), requestId, paymentHash, DOMAIN.marginKey);
+  return new TextDecoder().decode(await open(key, sealed, aad));
+}
+
