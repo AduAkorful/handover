@@ -774,3 +774,272 @@ test("miss rule none is only for circles with no promise", async () => {
   assert.ok(c.cid);
 });
 
+// ---------- after the opening (§4.10) ----------
+
+const LETTERS = { who: "one", ask: "host", prompt: "A memory with them", seal: ["write"], miss: "none", names: "reveal" };
+
+/** A circle of n where everyone seals, run to its opening. */
+async function openedCircle(n: number, over: Record<string, unknown> = {}, text = (to: Person) => `for ${to.handle}`) {
+  const { c, ps } = await fullCircle(n, over);
+  await advance(DAY);
+  const { final } = await runDraw(c.cid, ps);
+  const to = pairs(ps, final);
+  for (const p of ps) await sealFor(p, to.get(p)!, c.cid, text(to.get(p)!));
+  await advance(5 * DAY);
+  assert.equal(circleState(c.cid), "OPENED");
+  return { c, ps, to };
+}
+
+const statement = async (cid: string, p: Person) => svc.showedUp(cid, await signed(p, cid, "showed-up", {}));
+
+/** n opened circles of 4 in which the same person sealed, never as host: their statements and old keys. */
+async function aRecord(n: number) {
+  const out: { st: cc.ShowedUp; old: Person }[] = [];
+  for (let i = 0; i < n; i++) {
+    const { c, ps } = await openedCircle(4);
+    out.push({ st: await statement(c.cid, ps[1]), old: ps[1] });
+  }
+  return out;
+}
+
+/** What a joining device sends: each statement, with a signature by that old membership over the new circle and IK. */
+const recordFor = (cid: string, joiner: Person, entries: { st: cc.ShowedUp; old: Person }[]) =>
+  Promise.all(entries.map(async (e) => ({ statement: e.st, sig: await sign(e.old.ivk, cc.recordMessage({ circleId: cid, ik: joiner.ik.publicKey })) })));
+
+const shelve = async (cid: string, p: Person, item: Uint8Array) => svc.postShelf(cid, await signed(p, cid, "shelf", { item: b64(item) }));
+
+test("shelf: after the opening a member shelves what they received, readable only under the circle key, and can take it down", async () => {
+  const { c: early, ps: eps } = await fullCircle(3);
+  const C = cc.newSecret32();
+  const item = await cc.sealShelfItem(C, early.cid, cc.pad(te.encode("a zine"), cc.PIECE_BUCKETS[0] - 28));
+  await assert.rejects(shelve(early.cid, eps[0], item), /after the opening/);
+  const { c, ps } = await openedCircle(3);
+
+  const mine = await cc.sealShelfItem(C, c.cid, cc.pad(te.encode("a zine"), cc.PIECE_BUCKETS[0] - 28));
+  await assert.rejects(shelve(c.cid, ps[0], mine.subarray(1)), /padded to a piece size/);
+  await assert.rejects(shelve(c.cid, ps[0], await cc.sealShelfItem(C, c.cid, cc.pad(te.encode("big"), cc.PIECE_BUCKETS[1] - 28))), /at most 16384/);
+  const { id } = await shelve(c.cid, ps[0], mine);
+  await assert.rejects(shelve(c.cid, ps[0], mine), /everything you received/);
+
+  const sh = svc.shelf(c.cid);
+  assert.equal(sh.bucket, cc.PIECE_BUCKETS[0]);
+  assert.deepEqual(Object.keys(sh.items[0]).sort(), ["body", "id", "postedAt"]);
+  const body = new Uint8Array(readFileSync(svc.bodyPath(c.cid, sh.items[0].body)));
+  assert.equal(td.decode(cc.unpad(await cc.openShelfItem(C, c.cid, body))), "a zine");
+  await assert.rejects(cc.openShelfItem(cc.newSecret32(), c.cid, body), /decryption failed/);
+
+  await assert.rejects(svc.removeShelf(c.cid, id, await signed(ps[1], c.cid, "shelf-remove", { id })), /isn't one of your/);
+  await svc.removeShelf(c.cid, id, await signed(ps[0], c.cid, "shelf-remove", { id }));
+  assert.equal(svc.shelf(c.cid).items.length, 0);
+  assert.throws(() => svc.bodyPath(c.cid, sh.items[0].body), /no such piece/);
+  // Taken down, it can go up again.
+  await shelve(c.cid, ps[0], mine);
+});
+
+test("shelf: in a names-never circle every item is padded to the circle's largest piece", async () => {
+  const { c, ps } = await openedCircle(3, { settings: { ...LOOP, names: "never" } }, (to) => (to === undefined ? "" : to.handle === "p1" ? "x".repeat(20_000) : "short"));
+  const C = cc.newSecret32();
+  assert.equal(svc.shelf(c.cid).bucket, cc.PIECE_BUCKETS[1]);
+  await assert.rejects(shelve(c.cid, ps[0], await cc.sealShelfItem(C, c.cid, cc.pad(te.encode("short"), cc.PIECE_BUCKETS[0] - 28))), /padded to 262144/);
+  await shelve(c.cid, ps[0], await cc.sealShelfItem(C, c.cid, cc.pad(te.encode("short"), cc.PIECE_BUCKETS[1] - 28)));
+});
+
+test("thank-you notes: after the opening, one per piece received, one size, opened only by the giver", async () => {
+  const { c, ps, to } = await openedCircle(3);
+  const giver = ps[0], recipient = to.get(giver)!;
+  const note = (text: string) => cc.sealThanks(giver.ik.publicKey, cc.pad(te.encode(text), cc.NOTE_BYTES), c.cid);
+  await assert.rejects(svc.postNote(c.cid, await signed(recipient, c.cid, "note", { note: b64((await note("x")).subarray(1)) })), /2108 bytes/);
+  await svc.postNote(c.cid, await signed(recipient, c.cid, "note", { note: b64(await note("thank you, it's on my wall")) }));
+  await assert.rejects(svc.postNote(c.cid, await signed(recipient, c.cid, "note", { note: b64(await note("again")) })), /one thank-you per piece/);
+  const other = ps.find((p) => p !== giver && p !== recipient)!;
+  await svc.postNote(c.cid, await signed(other, c.cid, "note", { note: b64(await cc.sealThanks(recipient.ik.publicKey, cc.pad(te.encode("ta"), cc.NOTE_BYTES), c.cid)) }));
+
+  const notes = svc.notes(c.cid).notes.map(unb64);
+  assert.deepEqual(notes.map((n) => n.length), [cc.SEALED_NOTE_BYTES, cc.SEALED_NOTE_BYTES]);
+  const mine = await cc.trialOpen(giver.ik, notes, cc.CIRCLE_DOMAIN.thanks, c.cid);
+  assert.deepEqual(mine.map((f) => td.decode(cc.unpad(f.plaintext))), ["thank you, it's on my wall"]);
+  assert.equal((await cc.trialOpen(other.ik, notes, cc.CIRCLE_DOMAIN.thanks, c.cid)).length, 0);
+  // A note can name only a backup made for the sender.
+  await assert.rejects(svc.postNote(c.cid, await signed(other, c.cid, "note", { note: b64(await note("x")), requestId: 1 })), /backup made for you/);
+});
+
+test("run it again: the host links the next round; its notice opens under the old circle key; nobody is carried over", async () => {
+  const { c, ps } = await openedCircle(3);
+  const newHost = await person("host_again");
+  const child = await makeCircle(newHost, { after: c.cid, joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY });
+  assert.equal(svc.view(child.cid).after, c.cid);
+  const C = cc.newSecret32();
+  const notice = await cc.sealForCircle(C, c.cid, "next", cc.pad(te.encode(JSON.stringify({ code: child.code })), cc.NEXT_NOTICE_BYTES));
+  await assert.rejects(svc.postNext(c.cid, await signed(ps[1], c.cid, "next", { child: child.cid, notice: b64(notice) })), /only the host/);
+  const stray = await makeCircle(await person("stray"));
+  await assert.rejects(svc.postNext(c.cid, await signed(ps[0], c.cid, "next", { child: stray.cid, notice: b64(notice) })), /made after this circle/);
+  await assert.rejects(svc.postNext(child.cid, await signed(newHost, child.cid, "next", { child: child.cid, notice: b64(notice) })), /after its opening/);
+  assert.equal(svc.next(c.cid).notice, null);
+
+  await svc.postNext(c.cid, await signed(ps[0], c.cid, "next", { child: child.cid, notice: b64(notice) }));
+  assert.equal(svc.view(c.cid).runsAgain, true);
+  const opened = JSON.parse(td.decode(cc.unpad(await cc.openForCircle(C, c.cid, "next", unb64(svc.next(c.cid).notice!)))));
+  assert.equal(opened.code, child.code);
+  assert.deepEqual(svc.view(child.cid).members.map((m) => m.handle), ["host_again"]);
+  await assert.rejects(svc.postNext(c.cid, await signed(ps[0], c.cid, "next", { child: child.cid, notice: b64(notice) })), /already runs again/);
+});
+
+test("letters from a circle: invites for every member but the honoree, their own link, and no second one within 30 days", async () => {
+  const { c, ps } = await fullCircle(4);
+  const [starter, honoree] = [ps[1], ps[2]];
+  const others = ps.filter((p) => p !== starter && p !== honoree);
+  let n = 0;
+  const letters = async (over: Record<string, unknown> = {}) => makeCircle(await person(`starter_l${n++}`), {
+    after: c.cid, template: "letters", settings: LETTERS, promiseAmount: "0", honoree: { handle: honoree.handle }, ...over,
+  });
+  const invite = (p: Person, what: string) => cc.sealInvite(p.ik.publicKey, te.encode(what), c.cid);
+  const post = async (by: Person, child: string, to: Person[], o: { honoreeInvite?: Uint8Array } = {}) => svc.postLetters(c.cid, await signed(by, c.cid, "letters", {
+    child, honoreeInvite: b64(o.honoreeInvite ?? await invite(honoree, "honoree link")), invites: await Promise.all(to.map(async (p) => ({ member: p.id, invite: b64(await invite(p, "writer invite")) }))),
+  }));
+
+  const child = await letters();
+  await assert.rejects(post(starter, child.cid, [...others, honoree]), /never go to the person the letters are for/);
+  const self = await makeCircle(await person("self_l"), { after: c.cid, template: "letters", settings: LETTERS, promiseAmount: "0", honoree: { handle: starter.handle } });
+  await assert.rejects(post(starter, self.cid, others), /for yourself/);
+  const elsewhere = await makeCircle(await person("else_l"), { template: "letters", settings: LETTERS, promiseAmount: "0", honoree: { handle: honoree.handle } });
+  await assert.rejects(post(starter, elsewhere.cid, others), /made after this circle/);
+  await post(starter, child.cid, others);
+
+  const blobs = svc.invites(c.cid).invites.map(unb64);
+  assert.equal(blobs.length, 1 + others.length);
+  assert.ok(blobs.every((b) => b.length === cc.SEALED_INVITE_BYTES));
+  assert.deepEqual((await cc.findMyInvites(honoree.ik, blobs, c.cid)).map((x) => td.decode(x)), ["honoree link"]);
+  for (const p of others) assert.deepEqual((await cc.findMyInvites(p.ik, blobs, c.cid)).map((x) => td.decode(x)), ["writer invite"]);
+  assert.deepEqual(await cc.findMyInvites(starter.ik, blobs, c.cid), []);
+
+  await assert.rejects(post(starter, child.cid, others), /already posted/);
+  const again = await letters();
+  await assert.rejects(post(others[0], again.cid, [starter]), /in the last 30 days/);
+  clock += 31 * DAY;
+  const later = await letters({ joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY });
+  await post(others[0], later.cid, [starter]);
+});
+
+test("a record lowers the promise: only opened circles of 4 or more, with a promise, not hosted by the one presenting", async () => {
+  await assert.rejects(makeCircle(await person("h0"), { settings: { ...LOOP, record: { min: 2, share: "half" } }, promiseAmount: "0", settings_: 1 }), /this circle has none/);
+  await assert.rejects(makeCircle(await person("h1"), { settings: { ...LOOP, record: { min: 1, share: "half" } } }), /record.min/);
+
+  const [a, f] = await aRecord(2);
+  const small = await openedCircle(3);
+  const b = { st: await statement(small.c.cid, small.ps[1]), old: small.ps[1] };
+  const own = await openedCircle(4);
+  const d = { st: await statement(own.c.cid, own.ps[0]), old: own.ps[0] };
+  const free = await openedCircle(4, { promiseAmount: "0", settings: { ...LOOP, miss: "none" } });
+  const e = { st: await statement(free.c.cid, free.ps[1]), old: free.ps[1] };
+  const { c: unopened, ps: ups } = await fullCircle(4);
+  await advance(DAY);
+  const { final } = await runDraw(unopened.cid, ups);
+  const to = pairs(ups, final);
+  for (const p of ups) await sealFor(p, to.get(p)!, unopened.cid, "x");
+  await advance(3 * DAY);
+  assert.notEqual(circleState(unopened.cid), "OPENED");
+  const u = { st: await statement(unopened.cid, ups[1]), old: ups[1] };
+
+  const n1 = await makeCircle(await person("n1host"), { settings: { ...LOOP, record: { min: 2, share: "half" } } });
+  const ama = await person("ama");
+  const r1 = await join(n1.cid, ama, { record: await recordFor(n1.cid, ama, [a, b, d, e, u]) });
+  assert.equal(r1.recordCount, 1);
+  assert.equal(r1.amount, PROMISE.toString());
+
+  // The same membership can't count twice in one circle, and a statement can't be lent: its signature binds the new IK.
+  const ama2 = await person("ama2");
+  await assert.rejects(join(n1.cid, ama2, { record: await recordFor(n1.cid, ama2, [a, f]) }), /already used/);
+  const lent = await recordFor(n1.cid, ama, [f]);
+  await assert.rejects(join(n1.cid, ama2, { record: lent }), /doesn't verify/);
+  const forged = [{ statement: { ...f.st, sealedAt: f.st.sealedAt - 1 }, sig: (await recordFor(n1.cid, ama2, [f]))[0].sig }];
+  await assert.rejects(join(n1.cid, ama2, { record: forged }), /doesn't verify/);
+
+  const n2 = await makeCircle(await person("n2host"), { settings: { ...LOOP, record: { min: 2, share: "half" } } });
+  const ama3 = await person("ama3");
+  const r2 = await join(n2.cid, ama3, { record: await recordFor(n2.cid, ama3, [a, f]) });
+  assert.equal(r2.recordCount, 2);
+  assert.equal(r2.amount, (PROMISE / 2n).toString());
+  assert.equal(svc.view(n2.cid).withRecord, 1);
+  assert.ok(!JSON.stringify(svc.view(n2.cid)).includes(a.st.circleId));
+});
+
+test("a missed piece with no promise posts an unpaid notice; a volunteer makes it and it opens at the opening", async () => {
+  const rec = await aRecord(2);
+  const ps = [await person("host"), await person("p1"), await person("p2")];
+  const c = await makeCircle(ps[0], { settings: { ...LOOP, record: { min: 2, share: "none" } } });
+  for (const p of ps.slice(1)) await join(c.cid, p);
+  const ama = await person("ama");
+  const r = await join(c.cid, ama, { record: await recordFor(c.cid, ama, rec) });
+  assert.equal(r.invoice, null);
+  assert.equal(svc.member(ama.id!).state, "IN");
+  await pay(...ps);
+  const all = [...ps, ama];
+  await advance(DAY);
+  const { final } = await runDraw(c.cid, all);
+  const to = pairs(all, final);
+  for (const p of all) if (p !== ama) await sealFor(p, to.get(p)!, c.cid, `for ${to.get(p)!.handle}`);
+  await advance(3 * DAY);
+  assert.equal(circleState(c.cid), "BACKUP");
+  assert.equal(svc.db.prepare("select count(*) n from promises where circle_id = ? and state = 'KEPT'").get(svc.circle(c.cid).id)!.n, 0);
+
+  const waiter = to.get(ama)!;
+  const w = await postWaiting(c.cid, waiter);
+  assert.equal(w.unpaid, true);
+  const [notice] = svc.waitingList(c.cid).waiting;
+  assert.equal(notice.unpaid, true);
+  assert.equal(notice.amount, "0");
+  assert.equal(notice.backupKey, w.backup.publicKey);
+  const m = await maker("would_be_paid");
+  await assert.rejects(take(c.cid, w.waitingId, m, ps[0]), /unpaid/);
+
+  const vol = ps.find((p) => p !== waiter)!;
+  const piece = await cc.sealPiece(notice.backupKey!, svc.lockView(c.cid).openingPublic as Hex, c.cid, { header: { name: "backup.txt" }, content: te.encode("made for free") });
+  const volunteer = async (p: Person) => svc.volunteer(c.cid, w.waitingId, await signed(p, c.cid, "volunteer", { waitingId: w.waitingId, tag: b64(piece.tag), body: b64(piece.body) }));
+  await assert.rejects(volunteer(waiter), /your own backup/);
+  await volunteer(vol);
+  await assert.rejects(volunteer(vol), /no longer open/);
+  assert.equal(waitingRow(w.waitingId).state, "DELIVERED");
+
+  await advance(2 * DAY);
+  assert.equal(circleState(c.cid), "OPENED");
+  const made = svc.waitingList(c.cid).waiting[0].piece!;
+  const body = new Uint8Array(readFileSync(svc.bodyPath(c.cid, made.body)));
+  const op = svc.opening(c.cid);
+  const opened = await cc.openPiece(w.backup, { publicKey: op.openingPublic as Hex, privateKey: op.openingPrivate! }, c.cid, unb64(made.tag), body);
+  assert.equal(td.decode(opened.content), "made for free");
+  await assert.rejects(svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice: inv(0n) })), /unpaid/);
+});
+
+test("half a promise: the kept half funds the backup", async () => {
+  const rec = await aRecord(2);
+  const ps = [await person("host"), await person("p1"), await person("p2")];
+  const c = await makeCircle(ps[0], { settings: { ...LOOP, record: { min: 2, share: "half" } } });
+  for (const p of ps.slice(1)) await join(c.cid, p);
+  const ama = await person("ama");
+  await join(c.cid, ama, { record: await recordFor(c.cid, ama, rec) });
+  const all = [...ps, ama];
+  await pay(...all);
+  await advance(DAY);
+  const { final } = await runDraw(c.cid, all);
+  const to = pairs(all, final);
+  for (const p of all) if (p !== ama) await sealFor(p, to.get(p)!, c.cid, "x");
+  await advance(3 * DAY);
+  assert.equal(promiseOf(ama).state, "KEPT");
+  assert.equal(promiseOf(ama).amount, (PROMISE / 2n).toString());
+  const w = await postWaiting(c.cid, to.get(ama)!);
+  assert.equal(svc.waitingList(c.cid).waiting[0].amount, (PROMISE / 2n).toString());
+  const t = await take(c.cid, w.waitingId, await maker("half_maker"), ps.find((p) => p !== to.get(ama))!);
+  const pledge = svc.db.prepare("select amount from pledges where request_id = ?").get(t.requestId) as { amount: string };
+  assert.equal(pledge.amount, (PROMISE / 2n).toString());
+});
+
+test("birthdays: sealed under the circle key, one size; the hub only stores the blob", async () => {
+  const { c, ps } = await fullCircle(3);
+  const C = cc.newSecret32();
+  const sealed = await cc.sealForCircle(C, c.cid, "birthday", cc.pad(te.encode("3-3"), cc.BIRTHDAY_BYTES));
+  await assert.rejects(svc.setBirthday(c.cid, await signed(ps[1], c.cid, "birthday", { birthday: b64(sealed.subarray(1)) })), /44 bytes/);
+  await svc.setBirthday(c.cid, await signed(ps[1], c.cid, "birthday", { birthday: b64(sealed) }));
+  const m = svc.view(c.cid).members.find((x) => x.id === ps[1].id)!;
+  assert.equal(td.decode(cc.unpad(await cc.openForCircle(C, c.cid, "birthday", unb64(m.birthday!)))), "3-3");
+  assert.equal(svc.view(c.cid).members.find((x) => x.id === ps[0].id)!.birthday, null);
+});
