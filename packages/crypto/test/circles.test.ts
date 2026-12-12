@@ -202,3 +202,32 @@ test("chip in: the honoree unwraps the content key only with r", async () => {
   await assert.rejects(c.unwrapForHonoree(honoree, opening, maker.publicKey, circleId, 8, w), /decryption failed/);
 });
 
+test("thank-you notes open only for the giver", async () => {
+  const giver = await generateX25519();
+  const n = await c.sealThanks(giver.publicKey, te.encode("thank you!"), circleId);
+  assert.equal(td.decode(await c.openThanks(giver, n, circleId)), "thank you!");
+  await assert.rejects(c.openThanks(await generateX25519(), n, circleId), /decryption failed/);
+});
+
+test("shelf items open only under the circle key, each under a key of its own", async () => {
+  const C = c.newSecret32();
+  const a = await c.sealShelfItem(C, circleId, te.encode("a poem"));
+  const b = await c.sealShelfItem(C, circleId, te.encode("a poem"));
+  assert.notDeepEqual(a, b);
+  assert.equal(a.length, te.encode("a poem").length + 28);
+  assert.equal(td.decode(await c.openShelfItem(C, circleId, a)), "a poem");
+  await assert.rejects(c.openShelfItem(c.newSecret32(), circleId, a), /decryption failed/);
+  await assert.rejects(c.openShelfItem(C, c.newCircleId(), a), /decryption failed/);
+  // Sealed under C for another purpose, it doesn't open as a shelf item.
+  await assert.rejects(c.openShelfItem(C, circleId, await c.sealForCircle(C, circleId, "shelf", te.encode("x"))), /decryption failed/);
+});
+
+test("invites: one size, and only the member they're sealed to finds them", async () => {
+  const [ama, kofi] = [await generateX25519(), await generateX25519()];
+  const invites = [await c.sealInvite(ama.publicKey, te.encode("for ama"), circleId), await c.sealInvite(kofi.publicKey, te.encode("for kofi, longer"), circleId)];
+  assert.deepEqual(invites.map((i) => i.length), [c.SEALED_INVITE_BYTES, c.SEALED_INVITE_BYTES]);
+  assert.deepEqual((await c.findMyInvites(ama, invites, circleId)).map((x) => td.decode(x)), ["for ama"]);
+  assert.deepEqual(await c.findMyInvites(await generateX25519(), invites, circleId), []);
+  assert.deepEqual(await c.findMyInvites(ama, invites, c.newCircleId()), []);
+});
+
