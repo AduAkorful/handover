@@ -572,6 +572,71 @@ export class CircleService {
     };
   }
 
+  // ---------- views ----------
+
+  /** The join page: what the circle is and what it asks, nothing secret. */
+  publicView(code: string) {
+    const c = this.db.prepare("select * from circles where code = ?").get(code) as CircleRow | undefined;
+    if (!c) throw new UserError("no such circle", 404);
+    const live = (this.db.prepare("select count(*) n from members where circle_id = ? and state = 'IN' and role = 'member'").get(c.id) as { n: number }).n;
+    const host = this.db.prepare("select handle from members where id = ?").get(c.host_member_id) as { handle: string };
+    return { cid: c.cid, name: c.name, template: c.template, settings: this.publicSettings(c), promiseAmount: c.promise_amount,
+      joinBy: c.join_by, sealBy: c.seal_by, opensAt: c.opens_at, state: c.state, members: live, host: host.handle };
+  }
+
+  /**
+   * The circle page for a member who signs for it. In a letters circle only this gives the
+   * writers' names; the person the letters are for signs too, and still gets only the counts.
+   */
+  async viewAs(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "view");
+    return this.view(cid, m.id, m.role === "member");
+  }
+
+  /**
+   * The circle page. With `member`, also that member's own promise. Anyone can read this, so in a
+   * letters circle the writers are left out (a count only) until it opens with names shown.
+   */
+  view(cid: string, memberId?: number, asWriter = false) {
+    const c = this.circle(cid);
+    const settings = this.publicSettings(c);
+    const hideWriters = settings.who === "one" && !asWriter && !(c.state === "OPENED" && settings.names === "reveal");
+    const members = this.db.prepare("select * from members where circle_id = ? order by id").all(c.id) as unknown as MemberRow[];
+    const sealed = new Set((this.db.prepare("select member_id from pieces where circle_id = ?").all(c.id) as { member_id: number }[]).map((r) => r.member_id));
+    const promise = memberId == null ? null : this.latestPromise(memberId, c.id);
+    const after = c.after_circle_id == null ? null : (this.db.prepare("select cid from circles where id = ?").get(c.after_circle_id) as { cid: Hex }).cid;
+    const live = members.filter((m) => m.state === "IN" || m.state === "PENDING");
+    return {
+      cid: c.cid, code: c.code, name: c.name, template: c.template, settings, state: c.state, after,
+      // The host sees how many joined with a record, never from which circles (§4.10.6).
+      withRecord: live.filter((m) => m.share_bps < FULL_SHARE).length,
+      runsAgain: this.db.prepare("select 1 from next_rounds where circle_id = ?").get(c.id) != null,
+      promiseAmount: c.promise_amount, joinBy: c.join_by, sealBy: c.seal_by, opensAt: c.opens_at, hostMemberId: c.host_member_id,
+      drawAttempt: c.draw_attempt, locked: c.record != null, recordTxHash: c.record_tx_hash,
+      // Letters have no draw to lock: writers seal against ρ from here (loops check it against the record).
+      openingPublic: c.opening_public,
+      chipIn: this.chipInView(c),
+      hidden: hideWriters ? {
+        writers: live.filter((m) => m.role === "member" && m.state === "IN").length,
+        sealed: live.filter((m) => m.role === "member" && sealed.has(m.id)).length,
+      } : null,
+      members: live.filter((m) => !hideWriters || m.role === "honoree").map((m) => ({
+        id: m.id, handle: m.handle, role: m.role, state: m.state, ik: m.ik, ivk: m.ivk, sealed: sealed.has(m.id),
+        birthday: m.birthday_blob ? Buffer.from(m.birthday_blob).toString("base64") : null,
+      })),
+      promise: promise ? {
+        amount: promise.amount, state: promise.state, invoice: promise.hub_invoice, invoiceExpiresAt: promise.invoice_expires_at,
+        holdExpiresAt: promise.hold_expires_at, reason: promise.release_reason,
+      } : null,
+    };
+  }
+
+  events(cid: string) {
+    const c = this.circle(cid);
+    return this.db.prepare("select from_state, to_state, cause, detail, at from events where entity = 'circle' and entity_id = ? order by id").all(c.id);
+  }
+
   // ---------- helpers ----------
 
   /**
