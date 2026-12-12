@@ -357,6 +357,132 @@ export class CircleService {
     });
   }
 
+  // ---------- the draw ----------
+
+  async postOnion(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "onion");
+    const p = parse(s.payload);
+    const blob = b64(p.onion, "onion");
+    tx(this.db, () => {
+      const cur = this.circle(cid);
+      if (cur.state !== "DRAWING" || p.attempt !== cur.draw_attempt) throw new UserError("not taking onions for this attempt", 409);
+      if (!this.inDraw(cur, m.id)) throw new UserError("you're not in this draw", 403);
+      const k = this.shufflerIds(cur).length;
+      if (blob.length !== onionBytes(k, 0)) throw new UserError(`an onion is ${onionBytes(k, 0)} bytes here`);
+      const r = this.db.prepare("insert or ignore into onions (circle_id, attempt, member_id, blob, sig) values (?, ?, ?, ?, ?)")
+        .run(cur.id, cur.draw_attempt, m.id, blob, s.sig);
+      if (r.changes !== 1) throw new UserError("you already posted your onion for this attempt", 409);
+    });
+    return { ok: true };
+  }
+
+  /** Everything a member needs to shuffle or check the draw. Onions are in member-id order. */
+  draw(cid: string) {
+    const c = this.circle(cid);
+    const onions = this.db.prepare("select member_id, blob, sig from onions where circle_id = ? and attempt = ? order by member_id")
+      .all(c.id, c.draw_attempt) as { member_id: number; blob: Uint8Array; sig: string }[];
+    const rounds = this.db.prepare("select j, shuffler_id, list, sig from rounds where circle_id = ? and attempt = ? order by j")
+      .all(c.id, c.draw_attempt) as { j: number; shuffler_id: number; list: Uint8Array; sig: string }[];
+    const gos = this.db.prepare("select member_id, ok, sig from gos where circle_id = ? and attempt = ?").all(c.id, c.draw_attempt) as any[];
+    return {
+      state: c.state,
+      attempt: c.draw_attempt,
+      members: this.drawMembers(c).map((m) => ({ id: m.id, ik: m.ik, ivk: m.ivk })),
+      shufflers: c.shufflers ? this.shufflerIds(c) : [],
+      onions: onions.map((o) => ({ memberId: o.member_id, onion: Buffer.from(o.blob).toString("base64"), sig: o.sig })),
+      rounds: rounds.map((r) => ({ j: r.j, shufflerId: r.shuffler_id, list: decodeList(r.list).map((x) => Buffer.from(x).toString("base64")), sig: r.sig })),
+      gos: gos.map((g) => ({ memberId: g.member_id, ok: g.ok === 1, sig: g.sig })),
+    };
+  }
+
+  /** Shuffler j posts its output: one entry per member, each one layer thinner, signed over in → out. */
+  async postRound(cid: string, j: number, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "round");
+    const p = parse(s.payload);
+    if (!Array.isArray(p.list)) throw new UserError("list is required");
+    const out = p.list.map((x: unknown) => b64(x, "list entry"));
+    if (!SIG.test(p.roundSig ?? "")) throw new UserError("roundSig is required");
+    const { input, k } = this.roundInput(c, j);
+    const inputHash = await listHash(input);
+    if (p.attempt !== c.draw_attempt) throw new UserError("wrong attempt", 409);
+    const shufflers = this.shufflerIds(c);
+    if (shufflers[j] !== m.id) throw new UserError(`round ${j} belongs to another shuffler`, 403);
+    if (out.length !== input.length) throw new UserError(`the list must have ${input.length} entries`);
+    if (out.some((x: Uint8Array) => x.length !== onionBytes(k, j + 1))) throw new UserError("an entry has the wrong size");
+    const outputHash = await listHash(out);
+    if (!(await verify(m.ivk, roundMessage({ circleId: c.cid, attempt: c.draw_attempt, round: j, inputHash, outputHash }), p.roundSig)))
+      throw new UserError("roundSig doesn't verify", 401);
+    tx(this.db, () => {
+      const cur = this.circle(cid);
+      if (cur.state !== "DRAWING" || cur.draw_attempt !== p.attempt) throw new UserError("the draw moved on", 409);
+      const r = this.db.prepare("insert or ignore into rounds (circle_id, attempt, j, shuffler_id, list, sig) values (?, ?, ?, ?, ?, ?)")
+        .run(cur.id, cur.draw_attempt, j, m.id, encodeListBytes(out), p.roundSig);
+      if (r.changes !== 1) throw new UserError(`round ${j} is already posted`, 409);
+    });
+    return { ok: true, outputHash };
+  }
+
+  /** Every member signs go (their key is there once, the list is sound) or no-go over the final list. */
+  async postGo(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "go");
+    const p = parse(s.payload);
+    if (p.attempt !== c.draw_attempt) throw new UserError("wrong attempt", 409);
+    const k = this.shufflerIds(c).length;
+    const final = this.roundList(c, k - 1);
+    if (!final) throw new UserError("the draw isn't finished", 409);
+    const finalHash = await listHash(final);
+    const ok = p.ok === true;
+    if (!SIG.test(p.goSig ?? "") || !(await verify(m.ivk, goMessage({ circleId: c.cid, attempt: c.draw_attempt, ok, finalHash }), p.goSig)))
+      throw new UserError("goSig doesn't verify", 401);
+    let lock = false;
+    tx(this.db, () => {
+      const cur = this.circle(cid);
+      if (cur.state !== "DRAWING" || cur.draw_attempt !== p.attempt) throw new UserError("the draw moved on", 409);
+      if (!this.inDraw(cur, m.id)) throw new UserError("you're not in this draw", 403);
+      const r = this.db.prepare("insert or ignore into gos (circle_id, attempt, member_id, ok, sig) values (?, ?, ?, ?, ?)")
+        .run(cur.id, cur.draw_attempt, m.id, ok ? 1 : 0, p.goSig);
+      if (r.changes !== 1) throw new UserError("you already answered for this attempt", 409);
+      if (!ok) return this.redraw(cur, { reason: "no_go", member: m.id });
+      const n = this.drawMembers(cur).length;
+      const yes = (this.db.prepare("select count(*) n from gos where circle_id = ? and attempt = ? and ok = 1").get(cur.id, cur.draw_attempt) as { n: number }).n;
+      if (yes === n) lock = true;
+    });
+    if (lock) await this.lock(c.cid, finalHash, final.length);
+    return { ok: true, locked: lock };
+  }
+
+  /** All go: make the opening key, commit to it with the final list, and let the driver write the record. */
+  private async lock(cid: string, finalHash: Hex, n: number) {
+    const opening = await generateX25519();
+    const c = this.circle(cid);
+    const record = await hatRecord({ circleId: c.cid, finalHash, openingPublic: opening.publicKey, opensAt: c.opens_at, n });
+    this.db.prepare(
+      `update circles set final_list_sha256 = ?, opening_public = ?, opening_private_enc = ?, record = ?, next_check_at = 0
+       where id = ? and state = 'DRAWING' and record is null`,
+    ).run(finalHash, opening.publicKey, this.atRest.seal(fromHex(opening.privateKey, 32)), record, c.id);
+    noteCircle(this.db, c.id, "DRAWING", "api", { locked: record });
+    this.onCircle(c.id);
+  }
+
+  /** The locked draw: what every member checks against the onchain record. */
+  lockView(cid: string) {
+    const c = this.circle(cid);
+    if (!c.record) throw new UserError("the draw isn't locked yet", 409);
+    const k = this.shufflerIds(c).length;
+    return {
+      attempt: c.draw_attempt,
+      finalList: this.roundList(c, k - 1)!.map((x) => toHex(x)),
+      finalHash: c.final_list_sha256,
+      openingPublic: c.opening_public,
+      opensAt: c.opens_at,
+      record: c.record,
+      recordTxHash: c.record_tx_hash,
+    };
+  }
+
   // ---------- helpers ----------
 
   /**
