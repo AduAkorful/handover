@@ -8,9 +8,16 @@
   "scripts": {
     "backend": "node --disable-warning=ExperimentalWarning apps/backend/src/main.ts",
     "test": "node --disable-warning=ExperimentalWarning --test 'apps/**/test/*.test.ts' 'packages/**/test/*.test.ts'",
-    "web:dev": "node --disable-warning=ExperimentalWarning apps/web/dev/server.ts"
+    "web:dev": "node --disable-warning=ExperimentalWarning apps/web/dev/server.ts",
+    "web:build": "node --disable-warning=ExperimentalWarning apps/web/build.ts"
   },
   "dependencies": {
-    "@ckb-ccc/core": "1.24.0"
+    "@ckb-ccc/core": "1.24.0",
+    "@ckb-ccc/joy-id": "1.2.8",
+    "@joyid/common": "0.2.2",
+    "@nervosnetwork/fiber-js": "0.10.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }
