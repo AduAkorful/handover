@@ -1,9 +1,10 @@
 // A member's side of a sealed circle, as the web app runs it (deliverables/29 §6.2).
 //
-// The hub is untrusted for everything that matters. This device checks the shuffler choice,
-// every round's signature chain, that its own onion went in and its own key came out exactly
-// once, that the locked record is the one it agreed to, and that the key released at the
-// opening is the one in that record. Every secret (identity keys, draw keys, the circle key,
+// The hub is untrusted for everything that matters. This device checks that the people in the draw
+// are the ones in the circle and each shuffled only as they should, that its own seat came out
+// exactly once, that the draw is the one in the record, and that the key released at the opening
+// is the one in that record. Circles made before people drew as they joined use the older draw,
+// with its own checks (drawStep). Every secret (identity keys, draw keys, the circle key,
 // backup keys) stays in the SecretStore.
 import * as cc from "../../crypto/src/circles.ts";
 import * as d from "../../crypto/src/draw.ts";
@@ -67,7 +68,7 @@ export interface CircleSecrets {
   card?: string;
   cardPosted?: boolean;
   /** Made when this member's piece didn't come: the backup is sealed to b and reviewed with rk. */
-  backup?: { b: KeyPair; rk: KeyPair; waitingId: number; requestId?: number };
+  backup?: { b: KeyPair; rk: KeyPair & { seat?: true }; waitingId: number; requestId?: number };
   /** Requests this member made to a maker for their piece (§4.9.4). */
   commissions?: number[];
   /** Names never: the reply key put in this member's piece header, so thank-you notes reach them. */
@@ -367,15 +368,26 @@ export class Member {
   // ---------- the stage machine ----------
 
   /**
-   * Does whatever this device owes the circle right now: post the onion, shuffle, check and
-   * sign go, post the card, notice a missing piece and ask for a backup, take a payout owed.
+   * Does whatever this device can for the circle right now: read the draw, help put up a notice for
+   * a missing piece, claim its own, take a payout owed. In an older circle also its part in the draw.
+   * Nothing here has to happen on the day: whoever opens the app next does it.
    * Safe to call as often as the app likes; returns what it did.
    */
   async tick(): Promise<string[]> {
     const v = await this.view();
     const done: string[] = [];
+    if (this.s.entered) {
+      if (!PAST_DRAW.includes(v.state) || !this.inDraw(v)) return done;
+      if (!this.s.seen) {
+        await this.readHat(v);
+        done.push("seat");
+      }
+      done.push(...(await this.seatWaiting(v)));
+      if (this.s.backup?.waitingId) done.push(...(await this.followBackup(v)));
+      return done;
+    }
     if (v.state === "DRAWING") done.push(...(await this.drawStep(v)));
-    if (["MAKING", "BACKUP", "WAITING", "OPENED"].includes(v.state) && v.settings.who === "loop" && this.s.role === "member" && this.inDraw(v)) {
+    if (PAST_DRAW.includes(v.state) && v.settings.who === "loop" && this.s.role === "member" && this.inDraw(v)) {
       if (v.state === "MAKING" && v.settings.ask === "card" && !this.s.cardPosted) {
         await this.postCard();
         done.push("card");
@@ -386,6 +398,42 @@ export class Member {
     }
     if (this.s.backup?.waitingId) done.push(...(await this.followBackup(v)));
     return done;
+  }
+
+  // ---------- the draw, made as people joined ----------
+
+  private reading?: Promise<SeenDraw>;
+  /** The seats, checked once and then kept. Several parts of a page may ask at the same moment. */
+  private readHat(v: CircleView): Promise<SeenDraw> {
+    if (this.s.seen) return Promise.resolve(this.s.seen);
+    this.reading ??= readDraw(this.api, this.me(), v).then(async (seen) => {
+      this.s.seen = seen;
+      await this.persist();
+      return seen;
+    }).finally(() => { this.reading = undefined; });
+    return this.reading;
+  }
+  private me() {
+    return { cid: this.cid, memberId: this.memberId, circleKey: this.needCircleKey(), ivk: this.s.ivk, draw: this.drawKey(0), entered: this.s.entered! };
+  }
+
+  /** Once sealing closes: puts up a notice for every gap, and claims this member's own if their piece didn't come. */
+  private async seatWaiting(v: CircleView): Promise<string[]> {
+    if (v.settings.miss !== "backup" || !["BACKUP", "WAITING", "OPENED"].includes(v.state)) return [];
+    const gaps = v.members.filter((m) => m.role === "member" && m.state === "IN" && !m.sealed).length;
+    if (!gaps || this.s.backup) return [];
+    const done: string[] = [];
+    let { waiting } = await this.api.circles.waiting(this.cid);
+    if (waiting.length < gaps && (await passOnMisses(this.api, this.me(), await this.readHat(v), v, !!this.s.sealed))) {
+      done.push("gaps");
+      ({ waiting } = await this.api.circles.waiting(this.cid));
+    }
+    const draw = this.drawKey(0), own = waiting.find((w) => w.backupKey === draw.publicKey);
+    if (!own) return done;
+    await this.api.circles.claimWaiting(this.cid, await this.signed("claim-waiting", { waitingId: own.id, seatSig: await seatSignature(this.cid, this.s.ivk.publicKey, draw) }));
+    this.s.backup = { b: draw, rk: seatReviewKey(draw), waitingId: own.id };
+    await this.persist();
+    return [...done, "waiting"];
   }
 
   private inDraw(v: CircleView) {
