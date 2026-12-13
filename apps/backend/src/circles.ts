@@ -1003,6 +1003,20 @@ export class CircleService {
     });
   }
 
+  /** A member names the wallet they're paid into. */
+  async nameWallet(cid: string, s: Signed): Promise<{ memberId: number; pubkey: unknown }> {
+    const m = await this.signer(this.circle(cid), s, "wallet");
+    return { memberId: m.id, pubkey: parse(s.payload).pubkey };
+  }
+
+  /** What the hub would pay this member now, one amount per payment: a kept promise they're owed, or the pot they keep. */
+  owedTo(memberId: number): bigint[] {
+    const w = this.db.prepare("select * from waiting where member_id = ? and state = 'OWED' and promise_id is not null").get(memberId) as WaitingRow | undefined;
+    const c = this.db.prepare("select * from circles where host_member_id = ? and state = 'OPENED'").get(memberId) as CircleRow | undefined;
+    const pot = c && this.settingsOf(c).miss === "pot" ? BigInt(this.potView(c.cid).amount) : 0n;
+    return [...(w ? [this.noticeAmount(w)] : []), ...(pot > 0n ? [pot] : [])];
+  }
+
   /** What the pot holds now (every kept promise, whole), and its payout once asked for. Amounts only, no names. */
   potView(cid: string) {
     const c = this.circle(cid);

@@ -661,12 +661,16 @@ test("backup: if nobody takes it, the person waiting is paid the whole kept prom
   await advance(2 * DAY - HOUR);
   assert.equal(circleState(c.cid), "WAITING");
   assert.equal(waitingRow(w.waitingId).state, "OWED");
+  // Their wallet gets room for exactly this, once they've named it themselves.
+  assert.deepEqual(await svc.nameWallet(c.cid, await signed(waiter, c.cid, "wallet", { pubkey: "02" })), { memberId: waiter.id, pubkey: "02" });
+  assert.deepEqual([svc.owedTo(waiter.id!), svc.owedTo(misser.id!)], [[PAYOUT], []]);
   await assert.rejects(svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice: inv((PROMISE * 9n) / 10n) })), /amount must be/);
   await assert.rejects(svc.waitingPayout(c.cid, await signed(misser, c.cid, "waiting-payout", { invoice: inv(PAYOUT) })), /not waiting/);
   const r = await svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice: inv(PAYOUT) }));
   assert.equal(r.amount, PAYOUT.toString());
   await drain();
   assert.equal(waitingRow(w.waitingId).state, "PAID");
+  assert.deepEqual(svc.owedTo(waiter.id!), []);
   assert.equal(promiseOf(misser).state, "PAID_ON");
   const me = await svc.mine(c.cid, await signed(waiter, c.cid, "mine", {}));
   assert.equal(me.waiting!.payout!.state, "PAID");

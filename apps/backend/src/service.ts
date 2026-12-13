@@ -73,6 +73,15 @@ export class Service {
    * Stores a batch of slot hashes signed by the deliverer's device.
    * I7: a hash already known anywhere is refused.
    */
+  /** What's set aside for this maker and theirs on delivery, one amount per payment. Handed-on work pays whoever took it on. */
+  owedTo(delivererId: number): bigint[] {
+    return (this.db.prepare(
+      `select p.payout_amount from pledges p join requests r on r.id = p.request_id
+       left join subcontracts s on s.request_id = r.id and s.state <> 'ENDED'
+       where coalesce(s.sub_deliverer_id, r.deliverer_id) = ? and r.state in ('OPEN', 'FUNDED') and p.state = 'HELD'`,
+    ).all(delivererId) as { payout_amount: string }[]).map((p) => BigInt(p.payout_amount));
+  }
+
   async addSlots(delivererId: number, slots: { slot: number; paymentHash: string }[], signature: string) {
     const d = this.deliverer(delivererId);
     if (!Array.isArray(slots) || slots.length === 0 || slots.length > 1000) throw new UserError("send 1-1000 slots");
@@ -975,7 +984,7 @@ export class Service {
     return this.requestWithPledge(req.id).pledge;
   }
 
-  private deliverer(id: number) {
+  deliverer(id: number) {
     const d = this.db.prepare("select * from deliverers where id = ?").get(id) as DelivererRow | undefined;
     if (!d) throw new UserError("there's no maker by that name", 404);
     return d;
