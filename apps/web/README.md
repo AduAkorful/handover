@@ -47,6 +47,42 @@ running: buyer 8340, hub 8341 and deliverer 8342. The dev server:
   bar at the top of a circle page has the button for this: "Skip ahead: sealing closes"
   and so on. Fiber and the request driver still run on real time.
 
+### Putting it on Vercel
+
+Vercel hosts the pages. It can't host the hub's server, which keeps its files on disk, works around
+the clock and needs its Fiber node beside it. That goes on Render first:
+[`infra/render`](../../infra/render/README.md) has the steps for both.
+
+Deploy on Vercel as **Production**: preview addresses can ask visitors to sign in to Vercel, so links
+always use the project's main address. With a custom domain, set `SITE=https://<your domain>/` on both.
+
+The build asks the hub a question first and stops if it isn't answering, has no node address, or
+gives one a page on https can't use. So if it deployed, the hub was reachable then. The hub has to
+stay up after that, and each browser keeps its place in a circle under the address it joined at:
+settle on the domain before inviting people.
+
+`HUB_API=http://127.0.0.1:8501/api SITE=http://localhost:8600/ npm run web:build` builds it here
+against the dev server.
+
+### Letting a phone or a friend open an invite link
+
+Links made on this computer start with `localhost`, which nothing else can open. With the dev
+server running, this gives the app a public https address until you press Ctrl+C:
+
+```bash
+node apps/web/dev/share.ts
+```
+
+Every link and QR code in the app uses that address while it's up. What's behind it is a second
+server (`PORT` + 1) with only the pages, the API and the hub's node for wallets: the test nodes,
+test money and test clock aren't reachable from outside. The tunnel company can see the traffic, so
+use it for trying things out.
+The address changes each time, and now and then while it's up. Earlier links then stop working,
+and so does a visitor's place in a circle, because their browser keeps it under the old address.
+A circle people will really finish needs a fixed address.
+
+`http://shared.localhost:8501` is that same outside view, on this computer.
+
 ### Four people on one computer
 
 Each origin has its own storage, so these are four separate people in one browser:
