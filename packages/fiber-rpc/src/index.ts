@@ -59,8 +59,13 @@ export interface ChannelInfo {
   channelId: Hex;
   peerPubkey: string;
   state: string;
+  /** This side's money, counting what it has offered in payments still held. */
   localBalance: bigint;
   remoteBalance: bigint;
+  /** What this side can pay now: its balance less what's held in payments it sent. The reserve was never in it. */
+  canSend: bigint;
+  /** What the other side can pay this one now. */
+  canReceive: bigint;
   pendingTlcs: PendingTlc[];
 }
 
@@ -300,6 +305,8 @@ export function createFiberClient(url: string, opts: { timeoutMs?: number; token
         state: c.state?.state_name ?? JSON.stringify(c.state),
         localBalance: BigInt(c.local_balance),
         remoteBalance: BigInt(c.remote_balance),
+        canSend: BigInt(c.local_balance) - BigInt(c.offered_tlc_balance ?? 0),
+        canReceive: BigInt(c.remote_balance) - BigInt(c.received_tlc_balance ?? 0),
         pendingTlcs: c.pending_tlcs.map((t: any) => ({
           paymentHash: t.payment_hash,
           expiryMs: Number(BigInt(t.expiry)),

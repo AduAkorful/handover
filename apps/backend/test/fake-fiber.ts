@@ -115,7 +115,7 @@ export class FakeFiber implements FiberClient {
 
   async listChannels() {
     return [{
-      channelId: "0x01" as Hex, peerPubkey: "buyer", state: "ChannelReady", localBalance: 0n, remoteBalance: 0n,
+      channelId: "0x01" as Hex, peerPubkey: "buyer", state: "ChannelReady", localBalance: 0n, remoteBalance: 0n, canSend: 0n, canReceive: 0n,
       pendingTlcs: [...this.tlcs].map(([paymentHash, expiryMs]) => ({ paymentHash: paymentHash as Hex, expiryMs, status: "Committed" })),
     }];
   }
