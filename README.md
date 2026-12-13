@@ -8,8 +8,9 @@ farewell.
 Two things usually go wrong with these. Somebody has to know who drew whom, and somebody
 always forgets to send theirs. Handover deals with both:
 
-- **The draw is hidden from everyone, including our server.** The phones in the circle
-  shuffle the hat in turn. Each phone learns only its own person.
+- **The draw is hidden from everyone, including our server.** Each phone shuffles the hat
+  once, as its owner joins, and learns only its own person. Nobody has to come back for
+  the draw.
 - **A missed piece gets made anyway.** Joining can ask for a small promise, such as
   20 CKB. Seal your piece on time and it comes back by itself. Miss, and it pays a backup
   maker the moment they deliver a piece for the person left waiting.
@@ -40,8 +41,11 @@ send thank-you notes, and run the circle again.
 1. **Promises are held, not collected.** Each promise is a Fiber hold invoice. The money is
    set aside on the way to the hub, and the hub either lets it go back or keeps it once
    sealing closes.
-2. **The draw runs on the phones.** Each member's seat is wrapped in layers of encryption.
-   A few phones, picked by a rule the server can't steer, each remove a layer and shuffle.
+2. **The draw runs on the phones, as people join.** The list of seats has two locks: one key
+   is in the invite link, the other is on the server. Each phone adds its own locked seat,
+   shuffles and re-locks the whole list, and proves it changed nothing else. When sign-ups
+   close, the server takes its lock off and the draw is fixed, with every phone closed. The
+   next one to open the circle checks everyone's shuffle and takes the other lock off.
 3. **The result is locked on CKB.** A 32-byte record of the finished draw is written to CKB
    testnet, so any member can check that it never changed.
 4. **Pieces are sealed on the device.** They open only at the opening, when the hub releases
@@ -58,9 +62,10 @@ send thank-you notes, and run the circle again.
 | Who drew whom | no |
 | Request cards and pieces | no |
 
-There are limits. The draw stays secret as long as at least one of the shuffling phones is
-honest. If you claim a missed promise, the server learns your place in the loop. The rest
-are in [How circles work](docs/how-circles-work.md#what-we-can-and-cant-see).
+There are limits. If the server got the invite link, or worked together with one member, it
+could trace the loop. If someone misses, the server learns their place in it, and the place
+of the person left waiting once they're back. The shuffle's maths is new code that no expert
+has reviewed. The rest are in [How circles work](docs/how-circles-work.md#what-we-can-and-cant-see).
 
 ### Fees
 
