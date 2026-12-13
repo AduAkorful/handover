@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#F7E6E2">
+<title>Approve with JoyID · Handover</title>
+<link rel="icon" type="image/svg+xml" href="/apps/web/logo.svg">
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("handover.theme") === "dark" ? "dark" : "light"; } catch {}</script>
+<link rel="preload" href="fonts/gloock-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/figtree-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/apps/web/src/styles.css">
+</head>
+<body>
+<header class="top">
+  <a class="logo" href="index.html#/money"><img class="mark" src="/apps/web/logo.svg" width="38" height="38" alt="">Handover</a>
+</header>
+<main id="app" tabindex="-1"></main>
+<div id="layer"></div>
+<div id="live" class="sr" aria-live="polite"></div>
+<script type="module" src="/apps/web/src/approve.ts"></script>
+</body>
+</html>
