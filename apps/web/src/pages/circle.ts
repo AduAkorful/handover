@@ -260,12 +260,19 @@ export const circlePage: Page = async ([cid, query], ctx) => {
         out.push(slot);
       }
       if (v.state === "BACKUP" || v.state === "WAITING") {
-        try {
+        // Your own device raises the notice, a moment after sealing closes.
+        const slot = h("div", { style: "display:contents" });
+        const fill = async () => {
           const mine = await m.mine();
-          if (mine.waiting) out.push(h("p", { class: "note" }, icon("gift"), h("span", null,
+          const say = (t: string) => slot.replaceChildren(h("p", { class: "note" }, icon("gift"), h("span", null, t)));
+          if (mine.waiting) say(
             mine.waiting.requestId != null ? "Nothing arrived for you, so a backup maker is making yours. It opens with everything else."
-              : mine.waiting.unpaid ? "Nothing arrived for you. Someone in the circle may make one for you." : "Nothing arrived for you. We're finding a backup maker.")));
-        } catch { /* nothing to show */ }
+              : mine.waiting.unpaid ? "Nothing arrived for you. Someone in the circle may make one for you." : "Nothing arrived for you. We're finding a backup maker.");
+          else if (!letters && v.settings.miss === "none" && (await m.arrived())?.length === 0) say("Nothing was sealed for you this time.");
+        };
+        await fill().catch(() => {});
+        live.push(fill);
+        out.push(slot);
       }
       return out;
     }
@@ -278,12 +285,19 @@ export const circlePage: Page = async ([cid, query], ctx) => {
         const none = h("p", { class: "muted" }, m.role === "honoree" ? "No letters arrived." : "Nothing arrived for you this time.");
         area.replaceChildren(none);
         if (m.role === "honoree") return;
-        m.mine().then(({ waiting: w }) => {
+        const ready = h("div", { style: "display:contents" });
+        area.append(ready);
+        const fill = async () => {
+          const { waiting: w } = await m.mine();
           if (!w || w.unpaid) return;
           none.textContent = w.state === "PAID"
             ? `Nobody made yours in time, so the missed promise, ${ckb(w.amount)}, came to you.`
-            : `Nobody made yours in time, so the missed promise, ${ckb(w.amount)}, is on its way to you.`;
-        }).catch(() => {});
+            : `Nobody made yours in time, so the missed promise, ${ckb(w.amount)}, is ${w.state === "OWED" ? "yours" : "on its way to you"}.`;
+          if (w.state !== "OWED") ready.replaceChildren();
+          else if (!ready.childElementCount) ready.append(payReady(clean, (k) => m.nameWallet(k)));
+        };
+        void fill().catch(() => {});
+        live.push(fill);
       };
       const load = async () => {
         let pieces = openedPieces.get(cid);
@@ -377,8 +391,8 @@ export const circlePage: Page = async ([cid, query], ctx) => {
     const nv = lastView(cid);
     if (nv && JSON.stringify(nv) !== JSON.stringify(v)) { v = nv; void paint(); }
   }));
-  // Chip-ins don't change the circle itself, so they're asked for on their own.
-  const asking = setInterval(() => { for (const f of moreLive) void f().catch(() => {}); }, 4000);
+  // A card or a pledge arriving doesn't change the circle itself, so they're asked for on their own.
+  const asking = setInterval(() => { for (const f of [...live, ...moreLive]) void f().catch(() => {}); }, 4000);
   ctx.cleanup(() => clearInterval(asking));
   await paint(true);
   showTrouble();
