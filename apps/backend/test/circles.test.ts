@@ -5,9 +5,11 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { beforeEach, test } from "node:test";
 import * as cc from "../../../packages/crypto/src/circles.ts";
-import { generateEd25519, generateX25519, type KeyPair, openDeliverable, sealDeliverable, commitmentMessage, sign, slotBatchMessage, toHex } from "../../../packages/crypto/src/handover.ts";
+import * as dr from "../../../packages/crypto/src/draw.ts";
+import { fromHex, generateEd25519, generateX25519, type KeyPair, openDeliverable, sealDeliverable, commitmentMessage, sign, slotBatchMessage, toHex } from "../../../packages/crypto/src/handover.ts";
 import { paymentHashOf, slotHashes, slotSecret } from "../../../packages/crypto/src/slots.ts";
 import type { Hex } from "../../../packages/fiber-rpc/src/index.ts";
 import { CircleDriver } from "../src/circle-driver.ts";
@@ -78,6 +80,8 @@ interface Person {
   draw: KeyPair;
   id?: number;
   paymentHash?: Hex;
+  /** The lock on their request card. */
+  cardLock?: dr.Pt;
 }
 
 async function person(handle: string): Promise<Person> {
@@ -97,20 +101,55 @@ const unb64 = (s: string) => new Uint8Array(Buffer.from(s, "base64"));
 
 const LOOP = { who: "loop", ask: "card", seal: ["write", "file"], miss: "backup", names: "reveal" };
 
-async function makeCircle(host: Person, over: Record<string, unknown> = {}) {
+/** Each circle's key, which only its members have. */
+const circleKeys = new Map<string, Uint8Array>();
+const padded = (text: string) => cc.pad(te.encode(text), cc.CARD_BYTES);
+
+/** What an app sends as someone joins: their own entry, and the whole list shuffled. */
+async function step(cid: string, p: Person, over: { card?: string; from?: dr.Entry[]; version?: number } = {}) {
+  const c = await dr.circleScalar(circleKeys.get(cid)!, cid), circle = dr.share(c, dr.G), who = dr.whoIs(cid, p.ivk.publicKey);
+  const exists = svc.db.prepare("select 1 from circles where cid = ?").get(cid);
+  const v = exists ? await svc.hatView(cid) : { ...(await svc.drawLock({ cid, circlePub: dr.hex(circle) })), list: [] as Hex[], version: 0 };
+  const lock = new dr.Lock(cid, dr.point(v.hubPub), circle);
+  assert.ok(await dr.checkHub(lock, v.hubProof));
+  const from = over.from ?? v.list.map(dr.entryOf), version = over.version ?? v.version;
+  const { entry, proof, mine } = await dr.makeEntry(lock, who, dr.seatPoint(p.draw.privateKey));
+  const out = await dr.shuffleList(lock, who, [...from, entry]);
+  p.cardLock = mine.card;
+  return {
+    circlePub: dr.hex(circle), version, entry: dr.entryHex(entry), entryProof: proof, list: out.to.map(dr.entryHex), proof: out.proof,
+    sig: await sign(p.ivk, dr.stepMessage(cid, version, await dr.listHash(from), dr.entryBytes(entry), await dr.listHash(out.to))),
+    card: b64(await dr.lockCard(mine.card, cid, padded(over.card ?? `${p.handle} likes maps`))),
+  };
+}
+
+/** Makes a circle use the older draw, as ones made before people drew as they joined still do. */
+function olderDraw(cid: string) {
+  const { id } = svc.circle(cid);
+  svc.db.prepare("delete from draw_steps where circle_id = ?").run(id);
+  svc.db.prepare("delete from draws where circle_id = ?").run(id);
+  svc.db.prepare("delete from cards where circle_id = ?").run(id);
+}
+
+async function makeCircle(host: Person, { turns, ...over }: Record<string, unknown> = {}) {
   const cid = cc.newCircleId();
+  circleKeys.set(cid, cc.newSecret32());
+  const loop = ((over.settings as { who: string }) ?? LOOP).who === "loop";
   const payload = {
     cid, name: "Winter zine swap", template: "exchange", settings: LOOP, promiseAmount: PROMISE.toString(),
     joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, host: keys(host), ...over,
+    draw: loop ? await step(cid, host) : undefined,
   };
   const r = await svc.create(await signed(host, cid, "create", payload, { member: false }));
   host.id = r.memberId;
   host.paymentHash = r.paymentHash;
+  if (turns) olderDraw(cid);
   return { cid, ...r };
 }
 
 async function join(cid: string, p: Person, extra: Record<string, unknown> = {}) {
-  const r = await svc.join(cid, await signed(p, cid, "join", { ...keys(p), ...extra }, { member: false }));
+  const draw = svc.db.prepare("select 1 from draws where circle_id = ?").get(svc.circle(cid).id) ? await step(cid, p) : undefined;
+  const r = await svc.join(cid, await signed(p, cid, "join", { ...keys(p), draw, ...extra }, { member: false }));
   p.id = r.memberId;
   p.paymentHash = r.paymentHash;
   return r;
@@ -131,8 +170,23 @@ async function fullCircle(n: number, over: Record<string, unknown> = {}) {
   return { c, ps };
 }
 
-/** Runs the draw through the service, every member following the protocol. */
+/** The circle's half of every lock in the list, as the first person to open the app works it out. */
+async function seatShares(cid: string) {
+  const v = await svc.hatView(cid), c = await dr.circleScalar(circleKeys.get(cid)!, cid);
+  const as = [...v.list.map((e) => dr.entryOf(e).a1), ...v.dropped.map((g) => dr.entryOf(v.steps[g.at].entry).a1)];
+  const shares = as.map((a) => dr.share(c, a));
+  return { shares: shares.map(dr.hex), proof: await dr.proveShares(c, dr.point(v.circlePub), as, shares) };
+}
+
+/** Someone opens the app after sign-ups close, and the seats are known. In an older circle, runs that draw. */
 async function runDraw(cid: string, ps: Person[], o: { noGo?: Person } = {}) {
+  if (!svc.db.prepare("select 1 from draws where circle_id = ?").get(svc.circle(cid).id)) return olderRun(cid, ps, o);
+  await svc.postSeats(cid, await seatShares(cid));
+  return { final: svc.lockView(cid).finalList!.map((k) => fromHex(k, 32)), last: { locked: true } };
+}
+
+/** The older draw through the service, every member following the protocol. */
+async function olderRun(cid: string, ps: Person[], o: { noGo?: Person } = {}) {
   let d = svc.draw(cid);
   const shufflerIKs = d.shufflers.map((id) => ps.find((p) => p.id === id)!.ik.publicKey);
   for (const p of ps.filter((p) => d.members.some((m) => m.id === p.id))) {
@@ -200,7 +254,7 @@ test("create: the host's promise is a hold invoice for the right amount and hold
 
 test("create refuses bad dates, a forged signature and a stale time", async () => {
   const host = await person("host");
-  await assert.rejects(makeCircle(host, { sealBy: clock + DAY + HOUR }), /24 hours after sign-ups/);
+  await assert.rejects(makeCircle(host, { sealBy: clock + DAY + HOUR / 2 }), /an hour after sign-ups/);
   await assert.rejects(makeCircle(host, { opensAt: clock + 4 * DAY + HOUR }), /24 hours after sealing/);
   await assert.rejects(makeCircle(host, { sealBy: clock + 12 * DAY, opensAt: clock + 14 * DAY }), /9 days/);
   // Without a promise the hold limit doesn't apply.
@@ -266,10 +320,157 @@ test("too few people: the circle is cancelled at sign-up close and every promise
   await assert.rejects(join(c.cid, await person("later")), /closed/);
 });
 
-// ---------- the draw ----------
+// ---------- the draw, made as people join ----------
 
-test("the draw: everyone finds one seat, the record is written, the hub never learns the pairs", async () => {
+const stored = () => JSON.stringify(["members", "draws", "draw_steps", "waiting"].map((t) => svc.db.prepare(`select * from ${t}`).all()));
+
+test("the draw is fixed as sign-ups close with nobody there, and the first person to look sees every seat", async () => {
   const { c, ps } = await fullCircle(5);
+  assert.equal(svc.view(c.cid).draw, "join");
+  await assert.rejects(svc.postSeats(c.cid, {}), /isn't fixed yet/);
+  await advance(DAY);
+  assert.equal(circleState(c.cid), "MAKING");
+  const before = svc.lockView(c.cid);
+  assert.equal(before.finalList, null);
+  assert.deepEqual(hat.records, [before.record]);
+  // Until a member looks, nothing here says whose seat is whose: the circle's lock is still on.
+  for (const p of ps) assert.ok(!stored().includes(p.draw.publicKey) && !stored().includes(dr.hex(dr.seatPoint(p.draw.privateKey))));
+
+  const good = await seatShares(c.cid);
+  await assert.rejects(svc.postSeats(c.cid, { ...good, shares: [good.shares[1], good.shares[0], ...good.shares.slice(2)] }), /seats are wrong/);
+  await assert.rejects(svc.postSeats(c.cid, { ...good, shares: good.shares.slice(1) }), /expected 5 shares/);
+  const { final } = await runDraw(c.cid, ps);
+  assert.deepEqual(await svc.postSeats(c.cid, good), { ok: true }, "a second look changes nothing");
+  assert.equal(new Set(ps.map((p) => cc.findSeat(final, p.draw.publicKey, 5))).size, 5);
+
+  // Anyone can work the record out again from what the hub shows.
+  const v = await svc.hatView(c.cid);
+  assert.equal(await dr.drawRecord({
+    cid: c.cid, circle: v.circlePub, hub: v.hubPub, listHash: await dr.listHash(v.list.map(dr.entryOf)), shares: v.shares!, dropped: v.dropped, openingPublic: v.openingPublic!, opensAt: v.opensAt,
+  }), v.record);
+  assert.equal(svc.hatAudit(c.cid).steps.length, 5);
+  // Nothing stored links a seat to a name, except through the circle's key.
+  const members = JSON.stringify(svc.db.prepare("select * from members").all());
+  for (const p of ps) assert.ok(!members.includes(p.draw.publicKey));
+});
+
+test("joining at the same moment: the second to arrive is told to shuffle the newer list", async () => {
+  const host = await person("host"), c = await makeCircle(host), [ana, ben] = [await person("ana"), await person("ben")];
+  const steps = await Promise.all([ana, ben].map((p) => step(c.cid, p)));
+  const send = async (p: Person, draw: unknown) => svc.join(c.cid, await signed(p, c.cid, "join", { ...keys(p), draw }, { member: false }));
+  const both = await Promise.allSettled([send(ana, steps[0]), send(ben, steps[1])]);
+  assert.deepEqual(both.map((x) => x.status).sort(), ["fulfilled", "rejected"]);
+  const lost = both.find((x) => x.status === "rejected") as PromiseRejectedResult;
+  assert.equal(lost.reason.status, 412);
+  const late = both[0] === lost as unknown ? ana : ben;
+  await send(late, await step(c.cid, late));
+  assert.equal((await svc.hatView(c.cid)).version, 3);
+});
+
+test("a join is refused without a shuffle, with someone else's, or with a list that isn't the old one shuffled", async () => {
+  const host = await person("host"), c = await makeCircle(host), ana = await person("ana"), ben = await person("ben");
+  const send = async (p: Person, draw: unknown) => svc.join(c.cid, await signed(p, c.cid, "join", { ...keys(p), draw }, { member: false }));
+  await assert.rejects(send(ana, undefined), (e: any) => e.status === 426 && /reload the page/.test(e.message));
+  const good = await step(c.cid, ana);
+  await assert.rejects(send(ben, good), /this person's own/);
+  await assert.rejects(send(ana, { ...good, sig: `0x${"11".repeat(64)}` }), /isn't signed/);
+  await assert.rejects(send(ana, { ...good, list: good.list.slice(1) }), /2 entries/);
+  await assert.rejects(send(ana, { ...good, card: b64(new Uint8Array(10)) }), /locked card is/);
+  // Throwing the host out and putting in a second entry of their own, signed and proved as well as it can be.
+  const swapped = await step(c.cid, ana, { from: [dr.entryOf((await step(c.cid, ben)).entry)] });
+  const before = await dr.listHash((await svc.hatView(c.cid)).list.map(dr.entryOf));
+  const sig = await sign(ana.ivk, dr.stepMessage(c.cid, 1, before, fromHex(swapped.entry, 128), await dr.listHash(swapped.list.map(dr.entryOf))));
+  await assert.rejects(send(ana, { ...swapped, sig }), /isn't the old one, shuffled/);
+  assert.equal(svc.view(c.cid).members.length, 1);
+  await send(ana, good);
+});
+
+test("whoever left or never paid is skipped, and the rest still make one loop", async () => {
+  const { c, ps } = await fullCircle(5);
+  const ghost = await person("ghost");
+  await join(c.cid, ghost);
+  await svc.leave(c.cid, await signed(ps[2], c.cid, "leave", {}));
+  await advance(DAY);
+  assert.equal(circleState(c.cid), "MAKING");
+  const v = await svc.hatView(c.cid);
+  assert.deepEqual(v.dropped.map((g) => v.steps[g.at].member).sort(), [ps[2].id, ghost.id].sort());
+  const { final } = await runDraw(c.cid, ps);
+  const still = ps.filter((p) => p !== ps[2]);
+  assert.equal(final.length, 4);
+  assert.equal(new Set(still.map((p) => cc.findSeat(final, p.draw.publicKey, 4))).size, 4);
+  assert.ok(!svc.lockView(c.cid).finalList!.includes(ps[2].draw.publicKey));
+});
+
+test("request cards: posted on joining, changed until sealing closes, opened only by whoever makes for that seat", async () => {
+  const { c, ps } = await fullCircle(4);
+  assert.deepEqual(svc.cards(c.cid).cards, []);
+  const change = async (p: Person, text: string) => svc.postCard(c.cid, await signed(p, c.cid, "card", { card: b64(await dr.lockCard(p.cardLock!, c.cid, padded(text))) }));
+  await change(ps[0], "p0 likes trains");
+  await advance(DAY);
+  const { final } = await runDraw(c.cid, ps), to = pairs(ps, final);
+  await change(ps[1], "p1 likes boats");
+  const blobs = svc.cards(c.cid).cards.map(unb64), halves = (await svc.hatView(c.cid)).cardShares!.map(unb64);
+  const key = await dr.circleScalar(circleKeys.get(c.cid)!, c.cid);
+  for (const p of ps) {
+    const found = await cc.trialOpen(p.draw, halves, dr.CARD_HALF, c.cid);
+    assert.equal(found.length, 1);
+    const card = await dr.findCard(dr.cardFrom(found[0].plaintext, key), c.cid, blobs);
+    const r = to.get(p)!, likes = r === ps[0] ? "trains" : r === ps[1] ? "boats" : "maps";
+    assert.equal(td.decode(cc.unpad(card!)), `${r.handle} likes ${likes}`);
+  }
+  await advance(3 * DAY);
+  await assert.rejects(change(ps[2], "too late"), /sealing has closed/);
+});
+
+test("making waits for the record on CKB; a lost one is written again, and one that never lands cancels the circle", async () => {
+  const { c } = await fullCircle(3);
+  hat.fail = true;
+  await advance(DAY);
+  assert.equal(circleState(c.cid), "DRAWING");
+  const { record } = svc.lockView(c.cid);
+  hat.fail = false;
+  hat.status = "pending";
+  await advance(60_000);
+  assert.equal(circleState(c.cid), "DRAWING");
+  hat.status = "gone";
+  await advance(10_000);
+  hat.status = "committed";
+  await advance(10_000);
+  assert.equal(circleState(c.cid), "MAKING");
+  assert.ok(hat.records.length >= 2 && hat.records.every((r) => r === record));
+
+  const b = await fullCircle(3);
+  hat.status = "pending";
+  await advance(DAY);
+  await advance(3 * DAY);
+  assert.equal(circleState(b.c.cid), "CANCELLED");
+  for (const p of b.ps) assert.equal(promiseOf(p).state, "RETURNED");
+});
+
+test("http: the hub's lock, the draw, its proofs and the first look", async () => {
+  const { createApi } = await import("../src/api.ts");
+  const server = createApi(requests, quiet, svc).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = async (p: string, body: unknown) => (await fetch(base + p, { method: "POST", body: JSON.stringify(body) })).status;
+  try {
+    const { c, ps } = await fullCircle(3);
+    assert.equal(await post("/circles/draw-lock", { cid: c.cid, circlePub: "0x00" }), 400);
+    assert.equal(await post("/circles/draw-lock", { cid: cc.newCircleId(), circlePub: dr.hex(dr.G) }), 200);
+    await advance(DAY);
+    assert.equal(await post(`/circles/${c.cid}/hat/seats`, await seatShares(c.cid)), 200);
+    assert.equal((await (await fetch(`${base}/circles/${c.cid}/hat`)).json()).seats.length, ps.length);
+    assert.equal((await (await fetch(`${base}/circles/${c.cid}/hat/audit`)).json()).steps.length, ps.length);
+    assert.equal(await post(`/circles/${c.cid}/hat/missed`, { member: ps[0].id }), 404);
+  } finally {
+    server.close();
+  }
+});
+
+// ---------- the older draw, for circles that began with it ----------
+
+test("older draw: everyone finds one seat, the record is written, the hub never learns the pairs", async () => {
+  const { c, ps } = await fullCircle(5, { turns: true });
   await advance(DAY);
   assert.equal(circleState(c.cid), "DRAWING");
   const d = svc.draw(c.cid);
@@ -294,7 +495,7 @@ test("the draw: everyone finds one seat, the record is written, the hub never le
 });
 
 test("only shuffler j may post round j, with the right sizes and a valid round signature", async () => {
-  const { c, ps } = await fullCircle(4);
+  const { c, ps } = await fullCircle(4, { turns: true });
   await advance(DAY);
   const d = svc.draw(c.cid);
   const shufflerIKs = d.shufflers.map((id) => ps.find((p) => p.id === id)!.ik.publicKey);
@@ -315,7 +516,7 @@ test("only shuffler j may post round j, with the right sizes and a valid round s
 });
 
 test("a no-go starts a fresh attempt; three failures cancel the circle", async () => {
-  const { c, ps } = await fullCircle(3);
+  const { c, ps } = await fullCircle(3, { turns: true });
   await advance(DAY);
   await runDraw(c.cid, ps, { noGo: ps[2] });
   assert.equal(svc.draw(c.cid).attempt, 1);
@@ -327,7 +528,7 @@ test("a no-go starts a fresh attempt; three failures cancel the circle", async (
 });
 
 test("a member who never posts their onion is dropped after a day and the draw runs again", async () => {
-  const { c, ps } = await fullCircle(4);
+  const { c, ps } = await fullCircle(4, { turns: true });
   await advance(DAY);
   const d = svc.draw(c.cid);
   const shufflerIKs = d.shufflers.map((id) => ps.find((p) => p.id === id)!.ik.publicKey);
@@ -343,7 +544,7 @@ test("a member who never posts their onion is dropped after a day and the draw r
 });
 
 test("if the record can't be written, the draw retries it and still locks", async () => {
-  const { c, ps } = await fullCircle(3);
+  const { c, ps } = await fullCircle(3, { turns: true });
   await advance(DAY);
   hat.fail = true;
   await runDraw(c.cid, ps);
@@ -354,7 +555,7 @@ test("if the record can't be written, the draw retries it and still locks", asyn
 });
 
 test("making starts only once the record is committed; a lost record is written again", async () => {
-  const { c, ps } = await fullCircle(3);
+  const { c, ps } = await fullCircle(3, { turns: true });
   await advance(DAY);
   hat.status = "pending";
   await runDraw(c.cid, ps);
@@ -377,7 +578,7 @@ test("making starts only once the record is committed; a lost record is written 
 });
 
 test("a record still pending when sealing would close cancels the circle", async () => {
-  const { c, ps } = await fullCircle(3);
+  const { c, ps } = await fullCircle(3, { turns: true });
   await advance(DAY);
   hat.status = "pending";
   await runDraw(c.cid, ps);
@@ -388,23 +589,11 @@ test("a record still pending when sealing would close cancels the circle", async
 
 // ---------- cards, pieces, sealing close, opening ----------
 
-test("the whole loop: cards, pieces, a missed piece keeps that promise only (P1), the opening", async () => {
+test("the whole loop: pieces, a missed piece keeps that promise only (P1), the opening", async () => {
   const { c, ps } = await fullCircle(4);
   await advance(DAY);
   const { final } = await runDraw(c.cid, ps);
   const makesFor = pairs(ps, final);
-
-  // Each member seals a card for whoever makes for them.
-  for (const p of ps) {
-    const giver = [...makesFor].find(([, r]) => r === p)![0];
-    const card = await cc.sealCard(giver.draw.publicKey, te.encode(`${p.handle} likes maps`), c.cid);
-    await svc.postCard(c.cid, await signed(p, c.cid, "card", { card: b64(card) }));
-  }
-  const cards = svc.cards(c.cid).cards.map(unb64);
-  for (const p of ps) {
-    const mine = await cc.findMyCard(p.draw, cards, c.cid);
-    assert.equal(td.decode(mine.card), `${makesFor.get(p)!.handle} likes maps`);
-  }
 
   // Everyone but ps[3] seals; ps[0] replaces theirs.
   for (const p of ps.slice(0, 3)) await sealFor(p, makesFor.get(p)!, c.cid, `for ${makesFor.get(p)!.handle}`);
@@ -500,6 +689,27 @@ test("every kind of circle the app offers can be created, and no other", async (
   await assert.rejects(makeCircle(await person("host"), { template: "gift" }), /template must be one of/);
 });
 
+test("a database from before the join-time draw is brought up to date with its notices kept", async () => {
+  const { c, waiter } = await oneMiss(3, { turns: true });
+  const w = await postWaiting(c.cid, waiter), was = waitingRow(w.waitingId);
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "circles-old-")), "old.db");
+  svc.db.exec(`vacuum into '${file}'`);
+  const raw = new DatabaseSync(file);
+  const sql = (raw.prepare("select sql from sqlite_master where name = 'waiting'").get() as { sql: string }).sql;
+  raw.exec("pragma foreign_keys = off; alter table waiting rename to w9");
+  raw.exec(sql.replace(/"?waiting"?/, "waiting").replace("member_id  integer unique", "member_id  integer not null unique"));
+  raw.exec("insert into waiting select * from w9; drop table w9; drop table draws; drop table draw_steps; drop table draw_misses; pragma user_version = 8");
+  raw.close();
+  const db = openDb(file);
+  assert.equal((db.prepare("pragma user_version").get() as any).user_version, 9);
+  assert.deepEqual({ ...(db.prepare("select * from waiting").get() as object) }, { ...was });
+  assert.equal((db.prepare("pragma table_info(waiting)").all() as any[]).find((x) => x.name === "member_id").notnull, 0);
+  assert.deepEqual(db.prepare("pragma foreign_key_check").all(), []);
+  assert.equal(db.prepare("select count(*) n from draws").get()!.n, 0);
+  db.close();
+  openDb(file).close();
+});
+
 // ---------- over HTTP ----------
 
 test("http: create, the join page, a signed join, and errors as status codes", async () => {
@@ -517,7 +727,8 @@ test("http: create, the join page, a signed join, and errors as status codes", a
     assert.equal(await new Promise((r) => httpGet({ port: new URL(base).port, path: "//" }, (res) => r(res.resume().statusCode))), 400);
     const host = await person("host"), ana = await person("ana");
     const cid = cc.newCircleId();
-    const payload = { cid, name: "Zines", template: "exchange", settings: LOOP, promiseAmount: "0", joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 4 * DAY, host: keys(host) };
+    circleKeys.set(cid, cc.newSecret32());
+    const payload = { draw: await step(cid, host), cid, name: "Zines", template: "exchange", settings: LOOP, promiseAmount: "0", joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 4 * DAY, host: keys(host) };
     const made = await post("/circles", await signed(host, cid, "create", payload, { member: false }));
     assert.equal(made.status, 200);
     const { code } = await made.json();
@@ -527,7 +738,7 @@ test("http: create, the join page, a signed join, and errors as status codes", a
     const bad = await signed(ana, cid, "join", keys(ana), { member: false });
     bad.sig = "0x" + "11".repeat(64);
     assert.equal((await post(`/circles/${cid}/join`, bad)).status, 401);
-    assert.equal((await post(`/circles/${cid}/join`, await signed(ana, cid, "join", keys(ana), { member: false }))).status, 200);
+    assert.equal((await post(`/circles/${cid}/join`, await signed(ana, cid, "join", { ...keys(ana), draw: await step(cid, ana) }, { member: false }))).status, 200);
     const view = await (await fetch(`${base}/circles/${cid}`)).json();
     assert.deepEqual(view.members.map((m: { handle: string; state: string }) => [m.handle, m.state]), [["host", "IN"], ["ana", "IN"]]);
     assert.equal((await fetch(`${base}/circles/${cid}/bodies/${"00".repeat(32)}`)).status, 404);
@@ -569,12 +780,37 @@ async function oneMiss(n: number, over: Record<string, unknown> = {}) {
   return { c, ps, to, misser, waiter: to.get(misser)! };
 }
 
+/** In an older circle, the person waiting proves which seat is theirs by giving up its key. */
 async function postWaiting(cid: string, p: Person) {
   const backup = await generateX25519(), review = await generateEd25519();
   const r = await svc.postWaiting(cid, await signed(p, cid, "waiting", {
     drawPrivate: p.draw.privateKey, card: b64(randomBytes(12 + cc.CARD_BYTES + 16)), backupKey: backup.publicKey, reviewKey: review.publicKey,
   }));
   return { ...r, backup, review };
+}
+
+/** Anyone in the circle opens the app and works out whose piece didn't come. */
+async function missed(cid: string) {
+  const v = await svc.hatView(cid), key = await dr.circleScalar(circleKeys.get(cid)!, cid);
+  for (const m of v.missed) {
+    const a = dr.entryOf(v.steps.find((s) => s.member === m.member)!.entry).a1, share = dr.share(key, a);
+    assert.ok(await dr.checkShares(dr.point(v.hubPub), [a], [dr.point(m.share)], m.proof));
+    await svc.postMissed(cid, { member: m.member, share: dr.hex(share), proof: await dr.proveShares(key, dr.point(v.circlePub), [a], [share]) });
+  }
+}
+
+const claim = async (cid: string, waitingId: number, p: Person, over: { by?: Person } = {}) =>
+  svc.claimWaiting(cid, await signed(p, cid, "claim-waiting", {
+    waitingId, seatSig: await dr.signWithSeat((over.by ?? p).draw.privateKey, dr.claimSeatMessage(cid, p.ivk.publicKey, (over.by ?? p).draw.publicKey)),
+  }));
+
+/** The notice goes up, and the person it's about claims it. */
+async function notice(cid: string, p: Person) {
+  await missed(cid);
+  const w = svc.waitingList(cid).waiting.find((x) => x.backupKey === p.draw.publicKey)!;
+  await claim(cid, w.id, p);
+  const review: KeyPair = { publicKey: dr.seatSigningKey(dr.seatPoint(p.draw.privateKey)), privateKey: p.draw.privateKey };
+  return { waitingId: w.id, unpaid: w.unpaid, backup: p.draw, review };
 }
 
 async function take(cid: string, waitingId: number, m: Maker, by?: Person) {
@@ -597,8 +833,78 @@ async function deliverBackup(m: Maker, t: { requestId: number; paymentHash: Hex;
 
 const waitingRow = (id: number) => svc.db.prepare("select * from waiting where id = ?").get(id) as any;
 
-test("backup: the person waiting proves it, a member who sealed takes it, is paid on delivery, and it opens at the opening", async () => {
+test("backup: the notice goes up with nobody's name, can be taken before the person waiting is back, and only they can claim it", async () => {
   const { c, ps, misser, waiter } = await oneMiss(4);
+  assert.deepEqual((await svc.hatView(c.cid)).missed.map((m) => [m.member, m.seat]), [[misser.id, null]]);
+  await assert.rejects(svc.postMissed(c.cid, { member: waiter.id }), /nobody missed there/);
+  await assert.rejects(svc.postMissed(c.cid, { member: misser.id, share: dr.hex(dr.G), proof: { c: "1", z: "1" } }), /that seat is wrong/);
+  await missed(c.cid);
+  await missed(c.cid);
+  const list = svc.waitingList(c.cid);
+  assert.equal(list.waiting.length, 1);
+  assert.deepEqual([list.waiting[0].amount, list.waiting[0].unpaid, list.waiting[0].backupKey], [PAYOUT.toString(), false, waiter.draw.publicKey]);
+  const id = list.waiting[0].id;
+  assert.equal(waitingRow(id).member_id, null);
+  // What they asked for, half unlocked: the circle's key does the rest.
+  const card = dr.cardFrom(unb64(list.waiting[0].card), await dr.circleScalar(circleKeys.get(c.cid)!, c.cid));
+  assert.equal(td.decode(cc.unpad((await dr.findCard(card, c.cid, svc.cards(c.cid).cards.map(unb64)))!)), `${waiter.handle} likes maps`);
+
+  const giver = ps.find((p) => p !== misser && p !== waiter)!, m1 = await maker("maker_one");
+  await assert.rejects(take(c.cid, id, m1, misser), /whose piece is sealed/);
+  const t = await take(c.cid, id, m1, giver);
+  assert.equal(t.backupKey, waiter.draw.publicKey);
+  await deliverBackup(m1, t, { publicKey: waitingRow(id).review_key, privateKey: "0x" }, "A backup zine");
+  await drain();
+  assert.equal(promiseOf(misser).state, "PAID_ON");
+
+  await assert.rejects(claim(c.cid, id, giver), /that seat isn't yours/);
+  // A seat's signature names who it's for, so it can't be borrowed.
+  await assert.rejects(svc.claimWaiting(c.cid, await signed(giver, c.cid, "claim-waiting", {
+    waitingId: id, seatSig: await dr.signWithSeat(waiter.draw.privateKey, dr.claimSeatMessage(c.cid, waiter.ivk.publicKey, waiter.draw.publicKey)),
+  })), /that seat isn't yours/);
+  await claim(c.cid, id, waiter);
+  await claim(c.cid, id, waiter);
+  assert.equal(waitingRow(id).member_id, waiter.id);
+
+  await advance(2 * DAY);
+  const stored = readFileSync(requests.blobPath(t.requestId)!);
+  const opened = await openDeliverable(waiter.draw, m1.x.publicKey, svc.opening(c.cid).backups[0].preimage, new Uint8Array(stored));
+  assert.equal(td.decode(opened), "A backup zine");
+});
+
+test("backup: two in a row missed, and each gap still gets its own notice", async () => {
+  const { c, ps } = await fullCircle(4);
+  await advance(DAY);
+  const { final } = await runDraw(c.cid, ps), to = pairs(ps, final);
+  const a = ps[0], b = to.get(a)!;
+  for (const p of ps) if (p !== a && p !== b) await sealFor(p, to.get(p)!, c.cid, "x");
+  await advance(3 * DAY);
+  await missed(c.cid);
+  const keysWaiting = svc.waitingList(c.cid).waiting.map((w) => w.backupKey).sort();
+  assert.deepEqual(keysWaiting, [b, to.get(b)!].map((p) => p.draw.publicKey).sort());
+  assert.equal(new Set(svc.db.prepare("select promise_id from waiting").all().map((x: any) => x.promise_id)).size, 2);
+});
+
+test("backup: a first look after backups close still pays the person waiting", async () => {
+  const { c, ps } = await fullCircle(3);
+  await advance(DAY);
+  const { final } = await runDraw(c.cid, ps), to = pairs(ps, final);
+  for (const p of ps.slice(0, 2)) await sealFor(p, to.get(p)!, c.cid, "x");
+  // The hub keeps the promise as sealing closes, on its own; the circle just isn't looked at until later.
+  await advance(3 * DAY);
+  assert.equal(promiseOf(ps[2]).state, "KEPT");
+  await advance(2 * DAY);
+  await drain();
+  assert.equal(circleState(c.cid), "OPENED");
+  const waiter = to.get(ps[2])!, w = await notice(c.cid, waiter);
+  assert.equal(waitingRow(w.waitingId).state, "OWED");
+  await svc.waitingPayout(c.cid, await signed(waiter, c.cid, "waiting-payout", { invoice: inv(PAYOUT) }));
+  await drain();
+  assert.equal(waitingRow(w.waitingId).state, "PAID");
+});
+
+test("older draw, backup: the person waiting proves it, a member who sealed takes it, is paid on delivery, and it opens at the opening", async () => {
+  const { c, ps, misser, waiter } = await oneMiss(4, { turns: true });
   assert.equal(circleState(c.cid), "BACKUP");
   assert.equal(promiseOf(misser).state, "KEPT");
 
@@ -651,19 +957,19 @@ test("backup: the person waiting proves it, a member who sealed takes it, is pai
   assert.ok(requests.view(t.requestId).preimage);
 });
 
-test("backup: while the missed promise is still being kept, the waiting notice is refused with 'ask again'", async () => {
+test("backup: while the missed promise is still being kept, the notice is refused with 'ask again'", async () => {
   const { c, misser, waiter } = await oneMiss(3);
   const pr = promiseOf(misser);
   svc.db.prepare("update promises set state = 'KEEPING' where id = ?").run(pr.id);
-  await assert.rejects(postWaiting(c.cid, waiter), (e: any) => e.status === 503 && /ask again shortly/.test(e.message));
+  await assert.rejects(notice(c.cid, waiter), (e: any) => e.status === 503 && /ask again shortly/.test(e.message));
   svc.db.prepare("update promises set state = 'KEPT' where id = ?").run(pr.id);
-  const w = await postWaiting(c.cid, waiter);
+  const w = await notice(c.cid, waiter);
   assert.equal(waitingRow(w.waitingId).promise_id, pr.id);
 });
 
 test("backup: if nobody takes it, the person waiting is paid the whole kept promise", async () => {
   const { c, misser, waiter } = await oneMiss(3);
-  const w = await postWaiting(c.cid, waiter);
+  const w = await notice(c.cid, waiter);
   await advance(2 * DAY - HOUR);
   assert.equal(circleState(c.cid), "WAITING");
   assert.equal(waitingRow(w.waitingId).state, "OWED");
@@ -684,7 +990,7 @@ test("backup: if nobody takes it, the person waiting is paid the whole kept prom
 
 test("backup: a failed payout leaves the promise kept and the person owed again", async () => {
   const { c, misser, waiter } = await oneMiss(3);
-  const w = await postWaiting(c.cid, waiter);
+  const w = await notice(c.cid, waiter);
   await advance(2 * DAY - HOUR);
   fiber.payoutMode = "fail";
   const invoice = inv(PAYOUT);
@@ -702,7 +1008,7 @@ test("backup: a failed payout leaves the promise kept and the person owed again"
 
 test("backup: a backup that isn't delivered in time is open again for someone else", async () => {
   const { c, ps, misser, waiter } = await oneMiss(4);
-  const w = await postWaiting(c.cid, waiter);
+  const w = await notice(c.cid, waiter);
   const m1 = await maker("maker_one");
   const giver = ps.find((p) => p !== misser && p !== waiter)!;
   const t = await take(c.cid, w.waitingId, m1, giver);
@@ -747,7 +1053,7 @@ test("on call: the host lists a maker, who sees the notice (never the members) a
   const misser = ps[3];
   for (const p of ps) if (p !== misser) await sealFor(p, to.get(p)!, made.cid, "x");
   await advance(3 * DAY);
-  const w = await postWaiting(made.cid, to.get(misser)!);
+  const w = await notice(made.cid, to.get(misser)!);
   assert.equal(svc.onCallFor(m.id)[0].waiting.length, 1);
   const t = await take(made.cid, w.waitingId, m);
   assert.ok(t.requestId);
@@ -1014,17 +1320,17 @@ test("a missed piece with no promise posts an unpaid notice; a volunteer makes i
   assert.equal(svc.db.prepare("select count(*) n from promises where circle_id = ? and state = 'KEPT'").get(svc.circle(c.cid).id)!.n, 0);
 
   const waiter = to.get(ama)!;
-  const w = await postWaiting(c.cid, waiter);
+  const w = await notice(c.cid, waiter);
   assert.equal(w.unpaid, true);
-  const [notice] = svc.waitingList(c.cid).waiting;
-  assert.equal(notice.unpaid, true);
-  assert.equal(notice.amount, "0");
-  assert.equal(notice.backupKey, w.backup.publicKey);
+  const [up] = svc.waitingList(c.cid).waiting;
+  assert.equal(up.unpaid, true);
+  assert.equal(up.amount, "0");
+  assert.equal(up.backupKey, w.backup.publicKey);
   const m = await maker("would_be_paid");
   await assert.rejects(take(c.cid, w.waitingId, m, ps[0]), /unpaid/);
 
   const vol = ps.find((p) => p !== waiter)!;
-  const piece = await cc.sealPiece(notice.backupKey!, svc.lockView(c.cid).openingPublic as Hex, c.cid, { header: { name: "backup.txt" }, content: te.encode("made for free") });
+  const piece = await cc.sealPiece(up.backupKey!, svc.lockView(c.cid).openingPublic as Hex, c.cid, { header: { name: "backup.txt" }, content: te.encode("made for free") });
   const volunteer = async (p: Person) => svc.volunteer(c.cid, w.waitingId, await signed(p, c.cid, "volunteer", { waitingId: w.waitingId, tag: b64(piece.tag), body: b64(piece.body) }));
   await assert.rejects(volunteer(waiter), /your own backup/);
   await volunteer(vol);
@@ -1057,7 +1363,7 @@ test("half a promise: the kept half funds the backup", async () => {
   await advance(3 * DAY);
   assert.equal(promiseOf(ama).state, "KEPT");
   assert.equal(promiseOf(ama).amount, (PROMISE / 2n).toString());
-  const w = await postWaiting(c.cid, to.get(ama)!);
+  const w = await notice(c.cid, to.get(ama)!);
   assert.equal(svc.waitingList(c.cid).waiting[0].amount, (PROMISE / 2n).toString());
   const t = await take(c.cid, w.waitingId, await maker("half_maker"), ps.find((p) => p !== to.get(ama))!);
   const pledge = svc.db.prepare("select amount from pledges where request_id = ?").get(t.requestId) as { amount: string };
