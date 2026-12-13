@@ -129,7 +129,7 @@ export function asShown(p: Pick<OpenedPiece, "name" | "type" | "content">): Show
   if (p.type) return { name: p.name, type: p.type, content: p.content };
   try {
     const w = unpack(p.content);
-    return { name: w.name, type: w.mime, content: w.data };
+    return { name: titleOf(w.name), type: w.mime, content: w.data };
   } catch {
     return { name: p.name ?? "piece", type: "application/octet-stream", content: p.content };
   }
