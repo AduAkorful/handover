@@ -4,7 +4,7 @@
 import { type CircleSettingsView, type CircleView, Member } from "../../../../packages/client/src/index.ts";
 import { adopt, LABELS, LATER_TEMPLATES, memberFor, promiseLater, template, TEMPLATES, type TemplateId } from "../circles.ts";
 import { choices, ckb, dayTime, field, h, icon, message, parseCkb } from "../dom.ts";
-import { api, HANDLE, memberOpts, myName, now, payer, setMyName, store, toHandle } from "../env.ts";
+import { api, appAddress, HANDLE, memberOpts, myName, now, payer, setMyName, store, toHandle } from "../env.ts";
 import type { Page } from "../main.ts";
 import { places } from "../letters.ts";
 import { cardPicture, liveRing, type RingSpec } from "../ring.ts";
@@ -239,9 +239,8 @@ export interface InviteLinks { code: string; circleKey: string; honoreeCode: str
 const INVITE_KEY = (cid: string) => `handover.invite.${cid}`;
 export const rememberInvite = (cid: string, i: InviteLinks) => localStorage.setItem(INVITE_KEY(cid), JSON.stringify(i));
 export const savedInvite = (cid: string): InviteLinks | null => JSON.parse(localStorage.getItem(INVITE_KEY(cid)) ?? "null");
-const base = () => `${location.origin}${location.pathname}`;
-export const inviteLink = (code: string, key: string) => `${base()}#/c/${code}/${key}`;
-export const honoreeLink = (code: string, honoreeCode: string) => `${base()}#/c/${code}/for/${honoreeCode}`;
+export const inviteLink = (code: string, key: string) => `${appAddress()}#/c/${code}/${key}`;
+export const honoreeLink = (code: string, honoreeCode: string) => `${appAddress()}#/c/${code}/for/${honoreeCode}`;
 
 /** The invitations to send. The circle key rides in the part of the address browsers never send to us. */
 export function inviteBlock(i: InviteLinks, v: CircleView) {
