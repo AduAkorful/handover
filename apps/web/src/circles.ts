@@ -247,24 +247,68 @@ export function safeLink(b: Uint8Array): string | null {
 
 // ---------- your record (§4.10.5) ----------
 
+/** The hub counts a circle toward a lower promise only if it had at least this many makers (§4.10.6). */
+const RECORD_MIN_MEMBERS = 4;
+
+export interface RecordEntryHere {
+  m: Member; statement: ShowedUpStatement; name: string;
+  /** Counts toward a lower promise: the circle had a promise and enough people, and you didn't host it. */
+  counts: boolean;
+}
+
 /**
- * Memberships on this device whose piece was sealed on time, each with the hub's signed statement.
- * A statement is fetched once a circle has opened, then kept with the membership.
+ * Memberships on this device whose piece was sealed on time, newest first, each with the hub's
+ * signed statement. A statement is fetched once a circle has opened, then kept with the membership.
  */
-export async function myRecord(): Promise<Member[]> {
-  const out: Member[] = [];
+export async function myRecord(): Promise<RecordEntryHere[]> {
+  const out: RecordEntryHere[] = [];
   for (const cid of await myCids()) {
     if (gone.has(cid)) continue;
     try {
       const m = await memberFor(cid);
       if (m.role !== "member") continue;
-      if (!m.showedUpStatement) {
-        const v = views.get(cid) ?? (await m.view());
-        if (v.state !== "OPENED" || !me(m, v)?.sealed) continue;
-        await m.showedUp();
-      }
-      out.push(m);
+      const v = views.get(cid) ?? (await m.view());
+      if (v.state !== "OPENED" || !(m.showedUpStatement || me(m, v)?.sealed)) continue;
+      const statement = m.showedUpStatement ?? (await m.showedUp());
+      const makers = v.members.filter((x) => x.role === "member" && x.state === "IN").length;
+      out.push({ m, statement, name: v.name, counts: BigInt(v.promiseAmount) > 0n && makers >= RECORD_MIN_MEMBERS && !isHost(m, v) });
     } catch { /* a circle that can't be read now doesn't count yet */ }
+  }
+  return out.sort((a, b) => b.statement.sealedAt - a.statement.sealedAt);
+}
+
+// ---------- rounds of one circle (§4.10.3) ----------
+
+export interface Round {
+  cid: string; name: string; state: string; opensAt: number;
+  /** Null for a round this device isn't in. */
+  m: Member | null;
+  /** The newest round's invite, if you aren't in it yet. */
+  invite?: string;
+}
+
+/** Every round of this circle, oldest first. Letters started from a circle aren't a round of it. */
+export async function roundsOf(m: Member, v: CircleView): Promise<Round[]> {
+  const mine = new Set(await myCids());
+  const entry = async (x: CircleView): Promise<Round> => ({ cid: x.cid, name: x.name, state: x.state, opensAt: x.opensAt, m: mine.has(x.cid) ? await memberFor(x.cid).catch(() => null) : null });
+  const out = [await entry(v)];
+  const seen = new Set<string>([v.cid]);
+  for (let cur = v; cur.after && !seen.has(cur.after);) {
+    const prev = await api.circles.view(cur.after);
+    if (!prev.runsAgain || prev.settings.who !== cur.settings.who) break;
+    seen.add(prev.cid);
+    out.unshift(await entry(prev));
+    cur = prev;
+  }
+  for (let cur: Member | null = m; cur?.circleKey;) {
+    const next = await cur.nextRound().catch(() => null);
+    if (!next) break;
+    const pub = await api.circles.byCode(next.code);
+    if (seen.has(pub.cid)) break;
+    seen.add(pub.cid);
+    const here = mine.has(pub.cid) ? await memberFor(pub.cid).catch(() => null) : null;
+    out.push({ cid: pub.cid, name: pub.name, state: pub.state, opensAt: pub.opensAt, m: here, ...(here ? {} : { invite: `#/c/${next.code}/${next.circleKey}` }) });
+    cur = here;
   }
   return out;
 }
