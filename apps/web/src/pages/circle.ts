@@ -52,7 +52,8 @@ export const circlePage: Page = async ([cid, query], ctx) => {
   let panelKey = "", moreKey = "", moreLive: (() => Promise<void>)[] = [];
   let drawTimer = 0;
   ctx.cleanup(() => clearInterval(drawTimer));
-  let busy = false;
+  let busy = false, missed: "no" | "yes" | "force" = "no", closed = false, checking = false;
+  ctx.cleanup(() => { closed = true; });
   // Parts of the panel that change without a stage change (a card or a piece arriving) update in
   // place, so a half-typed piece keeps its focus.
   let live: (() => Promise<void>)[] = [];
@@ -66,7 +67,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
 
   const draw = (spec: RingSpec) => { cap.textContent = spec.label; ring.update(spec); };
   async function paint(force = false) {
-    if (busy) return;
+    if (busy) { missed = force || missed === "force" ? "force" : "yes"; return; }
     busy = true;
     try {
       const you = me(m, v);
@@ -105,6 +106,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
     } finally {
       busy = false;
     }
+    if (missed !== "no" && !closed) { const all = missed === "force"; missed = "no"; await paint(all); }
   }
 
   async function buildPanel(): Promise<Node[]> {
