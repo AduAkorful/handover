@@ -329,6 +329,16 @@ create table if not exists waiting (
   unique (circle_id, draw_key)
 );
 
+-- The wallet each person is paid into, as they named it themselves (signed). Private to the hub.
+create table if not exists wallets (
+  owner_kind text not null check (owner_kind in ('maker', 'member')),
+  owner_id   integer not null,
+  pubkey     text not null,
+  named_at   integer not null,
+  primary key (owner_kind, owner_id)
+);
+create index if not exists wallets_pubkey on wallets(pubkey);
+
 -- Money the hub sends on from kept promises: to a person left waiting, or to the pot keeper.
 create table if not exists payouts (
   id           integer primary key,
