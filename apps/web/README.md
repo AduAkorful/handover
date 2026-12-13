@@ -198,6 +198,19 @@ On 2026-12-12:
   checked on home, templates, setup, Money and an opened loop.
 - A chip-in shows in the total a few seconds after paying, without a reload.
 
+Later on 2026-12-12, in the built-in Chromium with five profiles and the testnet nodes,
+where node balances were compared before and after:
+
+- A 10 CKB and a 50 CKB promise, missed, each paying a backup maker in full on delivery.
+- A circle with no promise: juno missed, mika was told nothing had arrived, ama stepped in
+  and made one, and mika opened it with everything else.
+- Commissioning your piece, the shelf, thank-you notes, a second round joined with a record
+  at half the promise, proofs (a real one passes; edited, cut-off and wrong-hub ones don't),
+  birthdays, and letters started from inside a circle.
+- A letters circle with a gift chipped in for by two people, made and opened.
+- A first promise that fails to pay: the seat is kept and the circle page finishes it.
+- Phone width in light and dark. Nothing overflowed.
+
 Bugs found on the first run and fixed: the panel not updating while a request card or hint
 arrived; a host seeing their own backup notice; the Makers inbox failing on backups;
 "Due in" using the real clock; invoice expiry measured against the test clock; a failing
@@ -207,10 +220,15 @@ and the page not updating in a background tab.
 
 ## Not yet checked
 
-- Commission your piece; on-call makers in Makers; volunteering to make a missing piece.
-- Money with real history (promises that came back).
-- A real phone, Safari and Firefox. No phone has scanned the QR code yet: test links only
-  open on this computer.
+- Collecting a group pot, and a pooled gift, with a connected wallet.
+- Approving a payment in JoyID (signing in works; the approval needs a person's passkey).
+- A wallet left closed for days, past a promise's expiry.
+- Paying an Add money code from another wallet.
+- In the browser, a funded gift that's never made (a test covers it: every pledge comes back).
+- A real phone, Safari and Firefox. No phone has scanned the QR code yet. Joining has been
+  checked through the outside view on this computer, at phone size, and on the Vercel build
+  served by its own routing rules. It hasn't been deployed to Vercel yet. Large files (up to
+  10 MB) pass through Vercel on their way to the hub, and that size hasn't been tried there.
 - The opening animations with the window in front (the checks ran in a background pane,
   which skips animation frames).
 
