@@ -565,7 +565,7 @@ export class Service {
   /** Public reviews on a deliverer's page, each with its receipt; previews only where the buyer allowed it. */
   reviews(handle: string, limit = 20) {
     const d = this.db.prepare("select id from deliverers where handle = ?").get(handle) as { id: number } | undefined;
-    if (!d) throw new UserError("deliverer not found", 404);
+    if (!d) throw new UserError("there's no maker by that name", 404);
     const summary = this.db.prepare(
       `select count(*) count, avg(rating) average from reviews r join requests q on q.id = r.request_id where q.deliverer_id = ?`,
     ).get(d.id) as { count: number; average: number | null };
@@ -605,7 +605,7 @@ export class Service {
   /** Public profile: what a buyer's browser needs to encrypt a request. */
   profile(handle: string) {
     const d = this.db.prepare("select * from deliverers where handle = ?").get(handle) as DelivererRow | undefined;
-    if (!d) throw new UserError("deliverer not found", 404);
+    if (!d) throw new UserError("there's no maker by that name", 404);
     const offers = (this.db.prepare(
       "select id, title, description, asset, price, delivery_window, pooled, goal from offers where deliverer_id = ? and active = 1",
     ).all(d.id) as any[]).map((o) => ({ ...o, pooled: !!o.pooled }));
@@ -977,7 +977,7 @@ export class Service {
 
   private deliverer(id: number) {
     const d = this.db.prepare("select * from deliverers where id = ?").get(id) as DelivererRow | undefined;
-    if (!d) throw new UserError("deliverer not found", 404);
+    if (!d) throw new UserError("there's no maker by that name", 404);
     return d;
   }
 
