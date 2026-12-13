@@ -4,7 +4,7 @@
 import type { CircleView, HatCheck, Member, OpenedPiece } from "../../../../packages/client/src/index.ts";
 import { giverOf, personOf } from "../../../../packages/crypto/src/circles.ts";
 import {
-  honoreeOf, inCircle, isGone, isHost, LABELS, lastError, lastView, markOpened, me, memberFor, myMaker, nextMoment, onChange, opened, pieceWord, stages,
+  honoreeOf, inCircle, isGone, isHost, LABELS, lastError, lastView, markOpened, me, memberFor, myMaker, myMakerPage, nextMoment, onChange, opened, pieceWord, stages,
   status, template, tickAll, writersOf,
 } from "../circles.ts";
 import { action, avatar, ckb, day, dayTime, dialog, h, icon, left, message, plural, toast } from "../dom.ts";
@@ -15,7 +15,7 @@ import { places } from "../letters.ts";
 import { liveRing, type RingSpec, type Seat } from "../ring.ts";
 import { connectButton, payReady } from "./connect.ts";
 import { moreCard, peopleCard } from "./circle-extras.ts";
-import { asShown, envelope, hintNode, pieceBody, sealedNote, sealForm } from "./pieces.ts";
+import { askMaker, asShown, envelope, hintNode, pieceBody, sealedNote, sealForm } from "./pieces.ts";
 import { inviteBlock, savedInvite } from "./start.ts";
 
 type Hat = HatCheck & { lock: { finalList: string[] }; seat: number };
@@ -225,17 +225,18 @@ export const circlePage: Page = async ([cid, query], ctx) => {
       }
       const hasPromise = !!v.promise && BigInt(v.promise.amount) > 0n;
       if (sealing) {
+        const page = await myMakerPage();
         if (!you!.sealed) out.push(h("p", { class: "small muted", style: "margin:0" }, `Seal it by ${dayTime(v.sealBy)}, in ${left(v.sealBy, now())}.${hasPromise ? " Your promise comes back by itself when sealing closes." : ""}`));
         if (you!.sealed) {
           out.push(sealedNote(v));
           if (hasPromise) out.push(h("p", { class: "small muted", style: "margin:0" }, "Your promise comes back by itself when sealing closes."));
           const d = h("details", null, h("summary", { class: "btn plain sm" }, `Replace your ${word}`));
           d.addEventListener("toggle", () => {
-            if ((d as HTMLDetailsElement).open && d.childElementCount === 1) d.append(sealForm(cid, v, { seal: (p) => m.replace(p), again: true, done: again }));
+            if ((d as HTMLDetailsElement).open && d.childElementCount === 1) d.append(sealForm(cid, v, { seal: (p) => m.replace(p), again: true, maker: page, done: again }));
           }, { once: false });
           out.push(d);
         } else {
-          out.push(sealForm(cid, v, { seal: (p) => m.seal(p), done: again }));
+          out.push(sealForm(cid, v, { seal: (p) => m.seal(p), maker: page, done: again }));
         }
       } else {
         out.push(you!.sealed
@@ -321,6 +322,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
       const who = p.gift ? `A gift from everyone, made by ${p.gift.handle}` : p.backup ? `From ${p.backup.handle}, a backup maker` : p.volunteered && !p.from?.handle ? "Made for you by someone in the circle"
         : p.from?.handle ? `From ${p.from.handle}${p.volunteered ? ", who stepped in" : ""}` : "From someone in the circle";
       const e2 = h("p", { class: "err", role: "alert" });
+      const maker = p.backup?.handle ?? p.gift?.handle ?? p.maker;
       const thankable = !p.gift && (p.backup || p.reply || p.from);
       return h("article", { class: "piece gift" },
         h("div", { class: "from" }, p.from?.handle ? avatar(p.from.handle, true) : icon("gift"), h("span", null, who)),
@@ -331,7 +333,8 @@ export const circlePage: Page = async ([cid, query], ctx) => {
         h("div", { class: "row" },
           thankable ? done(p, "thanked") ? h("span", { class: "tag" }, icon("check"), " Thanks sent") : h("button", { class: "btn sm", type: "button", onclick: () => thankDialog(p) }, "Say thank you") : null,
           !p.gift && m.circleKey ? done(p, "shelved") ? h("span", { class: "tag" }, icon("check"), " On the shelf")
-            : action("Put it on the shelf", async () => { await m.shelve(p); markDone(p, "shelved"); toast("It's on the shelf."); await again(); }, { class: "alt sm", errEl: e2 }) : null));
+            : action("Put it on the shelf", async () => { await m.shelve(p); markDone(p, "shelved"); toast("It's on the shelf."); await again(); }, { class: "alt sm", errEl: e2 }) : null,
+          maker ? askMaker(maker) : null));
     }
 
     // What you did with each piece, kept on this device so the card says so next time.
