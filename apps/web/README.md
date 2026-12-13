@@ -22,8 +22,8 @@ and sit under **Makers**.
 - **All protocol work is in `packages/client`** (`Member`, `Deliverer`, `Buyer`). The app
   calls it and shows the result. Every check on what the hub sends happens there.
 - **Polling.** Every circle on this device ticks every 5 s while the app is open, on any
-  page. The draw needs every phone to take its turn, so a closed tab holds the draw up
-  until it is opened again.
+  page. No circle waits for it: people shuffle as they join, and whatever is left (checking the
+  draw, putting up a notice for a missing piece) is done by whoever opens the app next.
 
 ## Run it
 
@@ -39,7 +39,7 @@ running: buyer 8340, hub 8341 and deliverer 8342. The dev server:
   `PORT=8600` runs a second, separate one;
 - passes `/rpc/buyer` to 8340 and `/rpc/deliverer` to 8342, so each browser profile pays
   from the test nodes until it connects a wallet;
-- bundles `vendor/ckb.ts` (CKB and JoyID) with esbuild, and serves Fiber's browser package as it is;
+- bundles `vendor/ckb.ts` (CKB and JoyID) and `vendor/curves.ts` (the draw's maths) with esbuild, and serves Fiber's browser package as it is;
 - sends test CKB from the app's own testnet wallet (`POST /dev/money`), for the test wallet and JoyID;
 - sets the isolation headers Fiber needs in the browser on every page except `approve.html`;
 - keeps a **test clock** for circles. A circle's dates are days apart by rule, so
@@ -218,6 +218,15 @@ tick freezing the circle view; raw errors leaking technical words into the main 
 breaking the seal failing after a released backup; the ring caption overlapping a seat;
 and the page not updating in a background tab.
 
+On 2026-12-13, with the join-time draw:
+
+- Three people joined and every tab was closed. The draw was fixed on its own. One person never
+  sealed, the person waiting was away, and the third one's app put up the notice and they stepped
+  in. All three then opened what was made for them. Draw records were kept offchain in this run,
+  and no promises were put down.
+- A circle of 50, with one member in the browser and the rest from a script: joining took 1.6 s,
+  and that member's person showed about 10 s after sign-ups closed.
+
 ## Not yet checked
 
 - Collecting a group pot, and a pooled gift, with a connected wallet.
@@ -234,8 +243,12 @@ and the page not updating in a background tab.
 
 ## Known gaps
 
-- **The draw waits for everyone's browser.** After sign-ups close, each member's app has to take its
-  turn within 24 hours or they're dropped; if it's the host, the circle ends.
+- **Circles started before 2026-12-13 still use the older draw**, where each member's app has to take
+  its turn within 24 hours of sign-ups closing or they're dropped; if it's the host, the circle ends.
+- **The first person back in a big circle waits for the checks**: about 5 seconds of work at 50 people,
+  on the page's main thread in short pieces. Not tried on a phone.
+- **Joining slows the hub in a big circle**: it checks each shuffle itself, 0.7 s at 50 people, and
+  answers nobody else meanwhile.
 - **Payouts to makers who aren't the hub's direct peers.** After a failed payment fnn avoids
   that channel for up to about 13 hours. The hub clears this with a probe for a direct peer
   (`experiments/e12`); for anyone further away it gives up after three quick tries.
