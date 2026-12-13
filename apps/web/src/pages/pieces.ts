@@ -4,7 +4,8 @@ import type { CircleView, OpenedPiece } from "../../../../packages/client/src/in
 import type { Hint } from "../../../../packages/crypto/src/circles.ts";
 import { type Draft, draftPiece, draftReady, emptyDraft, MAX_FILE, pieceWord, safeLink, textOf } from "../circles.ts";
 import { dayTime, download, h, isImage, message, toast } from "../dom.ts";
-import { unpack } from "../envelope.ts";
+import { titleOf, unpack } from "../envelope.ts";
+import { myName } from "../env.ts";
 
 /** The hub's limit on a hint written on the envelope. */
 const MAX_HINT = 280;
@@ -19,12 +20,14 @@ const MODE_LABEL = { write: "Writing", file: "Picture or file", link: "Link" } a
  */
 export function sealForm(
   key: string, v: CircleView,
-  o: { seal: (p: { content: Uint8Array; name?: string; type: string; hint?: Hint }) => Promise<unknown>; again?: boolean; hint?: boolean; done: () => void },
+  o: { seal: (p: { content: Uint8Array; name?: string; type: string; hint?: Hint; maker?: string }) => Promise<unknown>; again?: boolean; hint?: boolean; done: () => void; /** Your own maker page, offered to go along with the piece. */ maker?: string | null },
 ) {
   const modes = v.settings.seal;
   let d = drafts.get(key);
   if (!d || !modes.includes(d.mode)) { d = emptyDraft(modes[0]); drafts.set(key, d); }
   const draft = d;
+  // On by default only when it's the name they already know: another name would be news to them.
+  draft.maker ??= !!o.maker && v.members.some((x) => x.handle === o.maker && x.handle === myName());
   const word = pieceWord(v);
   const body = h("div", { style: "display:grid;gap:12px" });
   const err = h("p", { class: "err", role: "alert" });
@@ -71,6 +74,9 @@ export function sealForm(
       o.hint === false ? null : h("div", { class: "field" }, h("label", { class: "lb", for: "ph" }, "A hint on the envelope ", h("span", { class: "muted" }, "(optional)")),
         h("input", { class: "in", id: "ph", value: draft.hint, maxLength: MAX_HINT, placeholder: "Something to wonder about until it opens", oninput: bind("hint") }),
         h("span", { class: "small muted" }, "Shows on the outside before it opens. The inside stays sealed.")),
+      o.maker && v.settings.names === "reveal" ? h("label", { class: "pick" },
+        h("input", { type: "checkbox", checked: draft.maker, onchange: (e: Event) => { draft.maker = (e.target as HTMLInputElement).checked; } }),
+        h("span", null, `Send my maker page, @${o.maker}, with it`, h("br"), h("span", { class: "small muted" }, "So they can ask you for something later. Shows when it opens."))) : null,
     ].filter((x): x is HTMLElement => x !== null));
     ready();
   }
@@ -83,7 +89,7 @@ export function sealForm(
     try {
       const p = await draftPiece(draft);
       const hint = o.hint === false || !draft.hint.trim() ? undefined : { kind: "text" as const, text: draft.hint.trim() };
-      await o.seal({ ...p, hint });
+      await o.seal({ ...p, hint, ...(o.maker && draft.maker ? { maker: o.maker } : {}) });
       drafts.delete(key);
       toast(`Sealed. Nobody can open it before ${dayTime(v.opensAt)}.`);
       o.done();
@@ -96,6 +102,9 @@ export function sealForm(
   paint();
   return h("div", { style: "display:grid;gap:14px" }, body, err, btn);
 }
+
+/** Opens a maker's offers. Nothing about the circle goes with it, and nothing is looked up until it's tapped. */
+export const askMaker = (handle: string) => h("a", { class: "btn plain sm", style: "justify-self:start", href: `#/@${handle}` }, `Ask @${handle} for something`);
 
 export function hintNode(hint: Hint | undefined, cleanup: (fn: () => void) => void): Node | null {
   if (!hint) return null;
