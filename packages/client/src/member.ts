@@ -191,7 +191,11 @@ export class Member {
 
   // ---------- starting and joining ----------
 
-  /** The host starts a circle: makes its id, circle key and their own keys here, then pays their promise. */
+  /**
+   * The host starts a circle: makes its id, circle key and their own keys here, then pays their
+   * promise. A failed payment doesn't throw: the circle exists by then, so the caller still gets
+   * its invite, and `member.unpaid` says why. renewPromise() tries again.
+   */
   static async create(api: HandoverApi, store: SecretStore, payer: Payer, p: CreateCircle, opts: MemberOptions = {}) {
     const cid = cc.newCircleId();
     const circleKey = toHex(cc.newSecret32());
@@ -207,7 +211,7 @@ export class Member {
       cid, memberId: r.memberId, handle: p.handle, role: "member", circleKey, ik, ivk, draws: {}, onions: [], wentGo: {}, card: p.card,
       createdAt: Date.now(),
     }, opts);
-    await m.payPromise(r);
+    await m.payFirstPromise(r);
     return { member: m, code: r.code, honoreeCode: r.honoreeCode, circleKey };
   }
 
@@ -233,9 +237,20 @@ export class Member {
       cid: pub.cid, memberId: r.memberId, handle: p.handle, role, circleKey: p.circleKey, ik, ivk, draws: {}, onions: [], wentGo: {},
       card: p.card, createdAt: Date.now(),
     }, opts);
-    await m.payPromise(r);
+    await m.payFirstPromise(r);
     m.joined = { recordCount: r.recordCount ?? 0, share: r.share ?? 1 };
     return m;
+  }
+
+  /** Why the promise wasn't set aside when this device started or joined the circle; the seat is kept either way. */
+  unpaid?: unknown;
+
+  private async payFirstPromise(r: PromiseResult) {
+    try {
+      await this.payPromise(r);
+    } catch (e) {
+      this.unpaid = e;
+    }
   }
 
   /** At joining: how many of the presented statements counted, and the share of the promise put down (1, 0.5 or 0). */
@@ -268,6 +283,7 @@ export class Member {
   async renewPromise() {
     const r = await this.api.circles.promise(this.cid, await this.signed("promise", {}));
     await this.payPromise(r);
+    this.unpaid = undefined;
     return r;
   }
 

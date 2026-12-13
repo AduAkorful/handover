@@ -79,6 +79,29 @@ async function settle(ms: Member[]) {
 
 const LOOP = { who: "loop", ask: "card", seal: ["write", "file"], miss: "backup", names: "reveal" } as const;
 
+test("a first payment that fails keeps the seat and the invite, and can be finished later", async () => {
+  const flaky = () => {
+    const ok = wallet();
+    let down = true;
+    return { ...ok, pay: async (invoice: string) => { if (down) { down = false; throw new Error("no route"); } return ok.pay(invoice); } };
+  };
+  const made = await Member.create(createApi(base), new MemoryStore(), flaky(), {
+    name: "Slow start", template: "exchange", settings: LOOP, promiseShannons: PROMISE,
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "host", card: "anything",
+  }, opts());
+  assert.match(String(made.member.unpaid), /no route/);
+  const ama = await Member.join(createApi(base), new MemoryStore(), flaky(), { code: made.code, circleKey: made.circleKey, handle: "ama", card: "birds" }, opts());
+  assert.match(String(ama.unpaid), /no route/);
+  await hub();
+  assert.equal((await ama.view()).members.filter((m) => m.state === "IN").length, 0);
+  for (const m of [made.member, ama]) {
+    await m.renewPromise();
+    assert.equal(m.unpaid, undefined);
+  }
+  await hub();
+  assert.equal((await ama.view()).members.filter((m) => m.state === "IN").length, 2);
+});
+
 test("a creative exchange of 4 with one miss: draw, cards, pieces, a backup paid on delivery, one opening", async () => {
   const api = createApi(base);
   const { member: host, code, circleKey } = await Member.create(api, new MemoryStore(), wallet(), {
