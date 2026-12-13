@@ -34,12 +34,16 @@ npm run web:dev
 Then open http://localhost:8500/. This needs the three local testnet Fiber nodes
 running: buyer 8340, hub 8341 and deliverer 8342. The dev server:
 
-- runs the backend in-process with a **fresh temporary data folder on every start**, so a
-  restart wipes every circle and every maker account;
+- runs the backend in-process. Circles, maker accounts and the test clock are kept in
+  `/tmp/handover-web-<port>` between restarts; `npm run web:dev -- --fresh` starts over.
+  `PORT=8600` runs a second, separate one;
 - passes `/rpc/buyer` to 8340 and `/rpc/deliverer` to 8342, so each browser profile pays
-  from the test nodes;
+  from the test nodes until it connects a wallet;
+- bundles `vendor/ckb.ts` (CKB and JoyID) with esbuild, and serves Fiber's browser package as it is;
+- sends test CKB from the app's own testnet wallet (`POST /dev/money`), for the test wallet and JoyID;
+- sets the isolation headers Fiber needs in the browser on every page except `approve.html`;
 - keeps a **test clock** for circles. A circle's dates are days apart by rule, so
-  `POST /dev/clock {to}` moves the circles' clock forward (never back). The yellow test
+  `POST /dev/clock {to}` moves the circles' clock forward (never back). The dark test
   bar at the top of a circle page has the button for this: "Skip ahead: sealing closes"
   and so on. Fiber and the request driver still run on real time.
 
