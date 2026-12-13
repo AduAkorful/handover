@@ -418,6 +418,7 @@ async function potBox(m: Member, o: Opts) {
   const err = h("p", { class: "err", role: "alert" });
   return box("The group pot",
     p(`${plural(pot.kept, "promise")} kept: ${ckb(pot.amount)}.`),
+    pot.payout ? null : payReady(o.clean, (k) => m.nameWallet(k)),
     pot.payout ? p(pot.payout.state === "PAID" ? `${ckb(pot.payout.amount)} paid to you.` : `Paying ${ckb(pot.payout.amount)} to you.`)
       : action("Collect the pot", async () => { await m.claimPot(); toast("On its way to you."); await o.again(); }, { errEl: err }),
     err);
