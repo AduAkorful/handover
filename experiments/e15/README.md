@@ -1,8 +1,8 @@
 # E15: a draw nobody has to be present for
 
-**Question.** Today the draw needs every member's browser after sign-ups close, up to five of them taking turns, all inside 24 hours. Can it finish with every browser closed, without the backend learning who makes for whom?
+**Question.** The app's first draw needed every member's browser after sign-ups close, up to five of them taking turns, all inside 24 hours. Can it finish with every browser closed, without the backend learning who makes for whom?
 
-**Answer.** Yes, in this test. Each person's app shuffles the locked list once, while they're joining. When sign-ups close, the backend fixes the draw on its own. The backend can't trace anyone with everything it was sent, as long as it doesn't have the invite link. The app still uses the old draw; nothing outside this folder has changed.
+**Answer.** Yes, in this test. Each person's app shuffles the locked list once, while they're joining. When sign-ups close, the backend fixes the draw on its own. The backend can't trace anyone with everything it was sent, as long as it doesn't have the invite link. The app has used this draw for new circles since 2026-12-13 (`packages/crypto/src/draw.ts`, which the scripts here now run); circles already going then finish on the old one.
 
 Run on 2026-12-13.
 
@@ -56,7 +56,7 @@ The first person back downloads about 1.1 MB at 50 people. That work should run 
 
 ## What it doesn't do
 
-- **The backend plus one member can trace everyone.** So can a backend that gets the invite link, for example if someone pastes it somewhere public. Today's draw needs every shuffler to work with the backend, so this is weaker on that one point.
+- **The backend plus one member can trace everyone.** So can a backend that gets the invite link, for example if someone pastes it somewhere public. The old draw needed every shuffler to work with the backend, so this is weaker on that one point.
 - **You need the invite link to join.** A plain join button on a public page can't work for sealed circles.
 - **A lying backend can accuse someone of missing** and learn that person's seat. Their own app can see the accusation.
 - **A backend can drop the last people to join.** They notice; the others can't.
