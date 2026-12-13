@@ -1087,7 +1087,8 @@ export class CircleService {
 
   /**
    * The host turns on chip in: a hidden pool on a maker's pooled offer, with a note sealed under
-   * the circle key. Funding closes when sealing closes; the gift is due an hour before the opening.
+   * the circle key. Funding closes when sealing closes, or earlier if the maker needs the time; the
+   * gift is due an hour before the opening.
    */
   async startChipIn(cid: string, s: Signed) {
     if (!this.requests) throw new UserError("chip in isn't available on this hub", 501);

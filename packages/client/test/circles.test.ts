@@ -281,6 +281,16 @@ test("letters: the honoree joins with their code; writers seal to them; everythi
   assert.deepEqual(letters.map((l) => l.from?.handle).sort(), ["ana", "host"]);
 });
 
+test("chip in: it closes before sealing when the maker needs the time", async () => {
+  const { host, maker } = await lettersWithMaker();
+  const long = await maker.createOffer({ title: "A painting", priceShannons: 2n * CKB, deliveryWindowSec: (3 * DAY) / 1000, goalShannons: 8n * CKB });
+  await host.startChipIn({ maker: "lina", offerId: long.id, note: "a painting" });
+  const v = await host.view(), ci = (await host.chipIn())!;
+  assert.equal(ci.deliveryDeadline, v.opensAt - HOUR);
+  assert.equal(ci.fundingDeadline, v.opensAt - HOUR - 3 * DAY);
+  assert.ok(ci.fundingDeadline < v.sealBy);
+});
+
 test("a device refuses a draw where the hub swapped the shufflers", async () => {
   const api = createApi(base);
   const { member: host, code, circleKey } = await Member.create(api, new MemoryStore(), wallet(), {
@@ -403,8 +413,8 @@ test("chip in: only the host, only letters, one per circle, a goal the maker can
   await assert.rejects(host.startChipIn({ maker: "lina", offerId, note: "x", goalShannons: 7n * CKB }), /goal/);
   const single = await maker.createOffer({ title: "A sketch", priceShannons: CKB, deliveryWindowSec: DAY / 1000 });
   await assert.rejects(host.startChipIn({ maker: "lina", offerId: single.id, note: "x" }), /pooled/);
-  const slow = await maker.createOffer({ title: "A painting", priceShannons: CKB, deliveryWindowSec: 3 * DAY / 1000, goalShannons: 8n * CKB });
-  await assert.rejects(host.startChipIn({ maker: "lina", offerId: slow.id, note: "x" }), /window/);
+  const slow = await maker.createOffer({ title: "A painting", priceShannons: CKB, deliveryWindowSec: 4 * DAY / 1000, goalShannons: 8n * CKB });
+  await assert.rejects(host.startChipIn({ maker: "lina", offerId: slow.id, note: "x" }), /isn't time/);
   // Without the copy sealed to the maker, or with one of the wrong size, the maker couldn't read the note.
   const raw = (extra: object) => (host as any).signed("chip-in", { maker: "lina", offerId, note: "eA==", ...extra }).then((s: unknown) => createApi(base).circles.chipIn(host.cid, s as never));
   await assert.rejects(raw({}), /makerNote/);

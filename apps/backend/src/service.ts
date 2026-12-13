@@ -28,6 +28,10 @@ const HANDLE = /^[a-z0-9_]{2,32}$/;
 // W_j: 12-byte nonce + 32-byte content key + 16-byte tag.
 const WRAPPED_KEY_BYTES = 60;
 const MAX_POOL_TEXT_BYTES = 4000;
+/** How far a signed instruction's time may be from ours. */
+export const MAX_SKEW_MS = 120_000;
+/** A chip-in must stay open at least this long, so people have a chance to see it. */
+const MIN_CHIP_IN_MS = 3_600_000;
 const MIN_FUNDING_SEC = 600;
 // The handoff carries the request text (≤ 16 KB sealed) and the content key, JSON-escaped.
 const MAX_HANDOFF_BYTES = 64 * 1024;
@@ -844,8 +848,8 @@ export class Service {
 
   /**
    * A circle's chip-in (deliverables/29 §4.9.3): a pooled request on the maker's pooled offer,
-   * never listed on their page. It collects until sealing closes and is due an hour before the
-   * opening, whenever the goal is reached. Its text is the note sealed under the circle key.
+   * never listed on their page. It is due an hour before the opening, whenever the goal is reached,
+   * and collects until sealing closes, or earlier if the maker needs that time to deliver. Its text is the note sealed under the circle key.
    * Runs inside the caller's transaction.
    */
   createCirclePool(p: { circleId: number; offerId: number; note: string; makerNote: string; goal?: string; fundingDeadline: number; dueBy: number }, now: number) {
@@ -856,8 +860,8 @@ export class Service {
       throw new UserError(`makerNote (the note sealed to the maker) must be ${SEALED_CHIP_IN_MAKER_BYTES} bytes`);
     const goal = p.goal == null ? BigInt(offer.goal!) : parseAmount(p.goal);
     if (goal < BigInt(offer.goal!)) throw new UserError(`the goal can't be under what the maker needs (${offer.goal})`);
-    if (p.dueBy - p.fundingDeadline < offer.delivery_window * 1000)
-      throw new UserError("the maker's delivery window must fit between sealing closing and an hour before the opening", 409);
+    const fundingDeadline = Math.min(p.fundingDeadline, p.dueBy - offer.delivery_window * 1000);
+    if (fundingDeadline < now + MIN_CHIP_IN_MS) throw new UserError("there isn't time for this maker to deliver before the opening; try one who's quicker", 409);
     if (p.dueBy - now + Math.max(this.cfg.payoutMarginMs, this.cfg.releaseMarginMs) + this.cfg.holdSlackMs > this.cfg.maxFinalExpiryDeltaMs) {
       const days = (this.cfg.maxFinalExpiryDeltaMs - Math.max(this.cfg.payoutMarginMs, this.cfg.releaseMarginMs) - this.cfg.holdSlackMs + 3600_000) / 86_400_000;
       throw new UserError(`chip in can be turned on only when the opening is at most ${Math.floor(days * 10) / 10} days away`, 409);
@@ -867,7 +871,7 @@ export class Service {
       const r = this.db.prepare(
         `insert into requests (deliverer_id, offer_id, kind, asset, request_text, maker_note, goal, funding_deadline, delivery_window, delivery_deadline, circle_id, state, created_at)
          values (?, ?, 'pooled', ?, ?, ?, ?, ?, ?, ?, ?, 'COLLECTING', ?)`,
-      ).run(offer.deliverer_id, offer.id, offer.asset, p.note, p.makerNote, goal.toString(), p.fundingDeadline, Math.floor((p.dueBy - p.fundingDeadline) / 1000), p.dueBy, p.circleId, now);
+      ).run(offer.deliverer_id, offer.id, offer.asset, p.note, p.makerNote, goal.toString(), fundingDeadline, Math.floor((p.dueBy - fundingDeadline) / 1000), p.dueBy, p.circleId, now);
       const requestId = Number(r.lastInsertRowid);
       recordCreated(this.db, "request", requestId, "COLLECTING", "api", { kind: "pooled", goal: goal.toString(), circle: p.circleId });
       return { requestId, delivererId: offer.deliverer_id };
