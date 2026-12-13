@@ -1,8 +1,8 @@
 // Join from an invite link: what this circle is, what you'd put down (less with a record), your
 // name and request card, then join. The honoree of a letters circle joins with their own link.
 import { type CircleSettingsView, Member, type PublicCircleView } from "../../../../packages/client/src/index.ts";
-import { adopt, LABELS, myCids, myRecord, template } from "../circles.ts";
-import { ckb, dayTime, field, h, icon, message, plural, toast } from "../dom.ts";
+import { adopt, LABELS, myCids, myRecord, promiseLater, template } from "../circles.ts";
+import { ckb, day, dayTime, field, h, icon, message, plural, toast } from "../dom.ts";
 import { api, HANDLE, memberOpts, myName, payer, setMyName, store, toHandle } from "../env.ts";
 import type { Page } from "../main.ts";
 import { places } from "../letters.ts";
@@ -24,10 +24,10 @@ export const join: Page = async ([code, circleKey, honoreeCode], ctx) => {
   const promise = honoree ? 0n : BigInt(pub.promiseAmount);
   const err = h("p", { class: "err", role: "alert" });
   const f = { you: myName() || (honoree ? s.honoree ?? "" : ""), card: "" };
-  const record = promise > 0n && s.record ? await myRecord() : [];
-  const counted = new Set(record.map((m) => m.cid)).size;
-  const share = s.record && counted >= s.record.min ? (s.record.share === "half" ? 2n : 0n) : 1n;
-  const toPay = share === 1n ? promise : share === 2n ? promise / 2n : 0n;
+  const record = promise > 0n && s.record ? (await myRecord()).filter((r) => r.counts) : [];
+  // Just enough to lower the promise, so no more circles are shown to us than it takes. They can change it.
+  const picked = new Set(s.record && record.length >= s.record.min ? record.slice(0, s.record.min).map((r) => r.m.cid) : []);
+  const toPay = () => (!s.record || picked.size < s.record.min ? promise : s.record.share === "half" ? promise / 2n : 0n);
 
   const nameField = honoree
     ? null
@@ -43,18 +43,25 @@ export const join: Page = async ([code, circleKey, honoreeCode], ctx) => {
     : null;
 
   const btn = h("button", { class: "btn full", type: "button" },
-    honoree ? "Join to open them on the day" : toPay > 0n ? `Join and put down ${ckb(toPay)}` : "Join") as HTMLButtonElement;
+    joinLabel()) as HTMLButtonElement;
+  const money = h("div", { style: "display:contents" });
+  const paintMoney = () => {
+    btn.textContent = joinLabel();
+    money.replaceChildren(...(promise > 0n ? [promiseNote(promise, toPay(), s, record.length)] : []));
+  };
+  function joinLabel() { return honoree ? "Join to open them on the day" : toPay() > 0n ? `Join and put down ${ckb(toPay())}` : "Join"; }
+  paintMoney();
   btn.addEventListener("click", async () => {
     const handle = honoree ? s.honoree ?? "" : toHandle(f.you);
     if (!HANDLE.test(handle)) { err.textContent = "Add the name you go by in circles (2 to 24 letters, numbers or _)."; return; }
     if (!honoree && s.who === "one" && handle === s.honoree) { err.textContent = `That name is kept for ${s.honoree}. Pick another.`; return; }
     btn.disabled = true;
-    btn.textContent = toPay > 0n ? "Joining, and setting aside your promise…" : "Joining…";
+    btn.textContent = toPay() > 0n ? "Joining, and setting aside your promise…" : "Joining…";
     err.textContent = "";
     try {
       const m = await Member.join(api, store, payer(), {
         code, circleKey: (circleKey || null) as `0x${string}` | null, handle,
-        ...(cardField ? { card: f.card } : {}), ...(honoree ? { honoreeCode } : {}), ...(record.length ? { record } : {}),
+        ...(cardField ? { card: f.card } : {}), ...(honoree ? { honoreeCode } : {}), ...(toPay() < promise ? { record: record.filter((r) => picked.has(r.m.cid)).map((r) => r.m) } : {}),
       }, memberOpts());
       if (!honoree) setMyName(handle);
       adopt(m);
@@ -88,10 +95,29 @@ export const join: Page = async ([code, circleKey, honoreeCode], ctx) => {
       h("div", { class: "card panel" },
         honoree ? null : h("h2", null, "How it works"),
         honoree ? null : rules(pub, s, word),
-        promise > 0n ? promiseNote(promise, toPay, s, counted) : null,
+        money, s.record && record.length >= s.record.min ? chooser() : null,
         nameField, cardField, err, btn,
         h("p", { class: "small muted" }, "Everything you make is sealed on your device. Nobody can peek, not even us."))),
   ];
+
+  /** Which past circles to show for the lower promise. */
+  function chooser() {
+    const said = h("p", { class: "small muted", role: "status", style: "margin:0" });
+    const paint = () => {
+      const n = picked.size, min = s.record!.min;
+      said.textContent = n >= min ? `${plural(n, "circle")} chosen. That's enough.` : n ? `${plural(min - n, "more circle")} needed, or put down the full promise.` : "None chosen: you put down the full promise.";
+    };
+    paint();
+    return h("details", { class: "rc" }, h("summary", null, "Choose which circles to show"),
+      h("p", { class: "small muted", style: "margin:0" }, `${pub.host} sees only how many people joined with a record. We see which circles you pick, to check them.`),
+      ...record.map((r) => h("label", { class: "pick" },
+        h("input", { type: "checkbox", checked: picked.has(r.m.cid), onchange: (e: Event) => {
+          if ((e.target as HTMLInputElement).checked) picked.add(r.m.cid); else picked.delete(r.m.cid);
+          paint(); paintMoney();
+        } }),
+        h("span", null, h("b", null, r.name), h("br"), h("span", { class: "small muted" }, `Sealed on time, ${day(r.statement.sealedAt)}`)))),
+      said);
+  }
 };
 
 function rules(pub: PublicCircleView, s: CircleSettingsView, word: string) {
@@ -107,8 +133,8 @@ function promiseNote(full: bigint, toPay: bigint, s: CircleSettingsView, counted
   const miss = s.miss === "backup" ? "it pays a backup maker, so your person still gets something" : "it goes to the group pot";
   const rec = s.record
     ? toPay < full
-      ? `You've finished ${plural(counted, "circle")} on time, so you put down ${toPay ? "half" : "nothing"}.`
-      : `Anyone who's finished ${s.record.min} circles on time puts down ${s.record.share === "half" ? "half" : "nothing"}.${counted ? ` You have ${counted} so far.` : ""}`
+      ? `Your record counts here, so you put down ${toPay ? "half" : "nothing"}.`
+      : `Anyone who's finished ${s.record.min} circles on time puts down ${s.record.share === "half" ? "half" : "nothing"}.${counted >= s.record.min ? " Choose your circles below to use your record." : counted ? ` You have ${counted} that count so far.` : ""}`
     : null;
   return h("div", { class: "note" }, icon("coin"), h("span", null,
     h("b", null, toPay > 0n ? `${ckb(toPay)} promise. ` : "No promise for you. "),
