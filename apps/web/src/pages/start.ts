@@ -2,7 +2,7 @@
 // invite. Dates follow §2.3: a promise is held for at most about 9 days, a loop needs a day
 // for the draw, and a backup maker needs a day before the opening.
 import { type CircleSettingsView, type CircleView, Member } from "../../../../packages/client/src/index.ts";
-import { adopt, LABELS, LATER_TEMPLATES, memberFor, template, TEMPLATES, type TemplateId } from "../circles.ts";
+import { adopt, LABELS, LATER_TEMPLATES, memberFor, promiseLater, template, TEMPLATES, type TemplateId } from "../circles.ts";
 import { choices, ckb, dayTime, field, h, icon, message, parseCkb } from "../dom.ts";
 import { api, HANDLE, memberOpts, myName, now, payer, setMyName, store, toHandle } from "../env.ts";
 import type { Page } from "../main.ts";
@@ -217,7 +217,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
       }, memberOpts());
       adopt(made.member);
       rememberInvite(made.member.cid, { code: made.code, circleKey: made.circleKey, honoreeCode: made.honoreeCode ?? null });
-      location.hash = `#/new/invite/${made.member.cid}`;
+      location.hash = made.member.unpaid ? promiseLater(made.member, "Your circle is made") : `#/new/invite/${made.member.cid}`;
     } catch (e) {
       err.textContent = message(e);
       create.disabled = false;
