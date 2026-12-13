@@ -59,7 +59,13 @@ node --disable-warning=ExperimentalWarning apps/backend/scripts/e2e.ts   # again
 | POST | `/requests/:id/subcontract/held` | `signature` by the subcontractor: the hub's payout is held on its node |
 | POST | `/requests/:id/subcontract/margin` | `sealedInvoice` (the deliverer's margin invoice, sealed to the subcontractor), `signature` by the deliverer over its SHA-256 |
 
-No authentication yet, so it only listens on localhost.
+There are no logins. Anything that changes a maker's, backer's or member's things has to be signed with
+their own key, including posting an offer and declining a request. What's readable without a key is
+public or sealed. There's no limit yet on how many sign-ups or requests one person can send.
+
+It listens on localhost unless `HOST` says otherwise. With `HUB_WS` set, it also passes WebSocket
+connections on to the hub node's peer port, so wallets can reach it through the same address
+([`infra/render`](../../infra/render/README.md)).
 
 ## Behaviour worth knowing
 
