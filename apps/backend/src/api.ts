@@ -163,7 +163,7 @@ export function createApi(svc: Service, log: Logger, circles?: CircleService) {
 }
 
 function send(res: ServerResponse, status: number, body: unknown) {
-  res.writeHead(status, { "content-type": "application/json" });
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   res.end(JSON.stringify(body, bigintJson));
 }
 
