@@ -330,9 +330,14 @@ export class Member {
     return r;
   }
 
-  /** Before the draw: write or change the request card. It is sealed and posted after the draw. */
+  /** Write or change the request card, until sealing closes. In an older circle, only until the draw: it's sealed and posted after it. */
   async setCard(text: string) {
     if (te.encode(text).length > cc.CARD_BYTES - 1) throw new RangeError("the card is too long");
+    if (this.s.entered) {
+      if ((await this.view()).settings.ask === "card") await this.api.circles.postCard(this.cid, await this.signed("card", { card: await lockCard(this.s.entered.card, this.cid, text) }));
+      this.s.card = text;
+      return this.persist();
+    }
     if (this.s.cardPosted) throw new Error("your card is already sealed");
     this.s.card = text;
     await this.persist();
@@ -575,6 +580,7 @@ export class Member {
     const n = lock.finalList.length;
     const recipient = lock.finalList[cc.personOf(seat, n)];
     if (v.settings.ask !== "card") return { card: null, prompt: v.settings.prompt ?? null, recipient, opening: lock.openingPublic };
+    if (this.s.entered) return { card: await personsCard(this.api, this.me()), prompt: null, recipient, opening: lock.openingPublic };
     const { cards } = await this.api.circles.cards(this.cid);
     let card: string | null = null;
     try {
@@ -636,6 +642,7 @@ export class Member {
     if (this.s.role === "honoree") return this.s.ik;
     const v = await this.view();
     if (!v.locked) return null;
+    if (this.s.entered) return this.drawKey(0);
     return this.drawKey((await this.api.circles.lock(this.cid)).attempt) ?? null;
   }
 
@@ -708,7 +715,7 @@ export class Member {
     const list = await this.api.circles.waiting(this.cid);
     // Your own notice is left out: making your own backup would give away whose it is.
     const own = this.s.backup?.waitingId;
-    return (await readCards(list, hexBytes(this.s.circleKey), this.cid)).filter((c) => !own || c.id !== own);
+    return (await readCards(this.api, list, hexBytes(this.s.circleKey), this.cid)).filter((c) => !own || c.id !== own);
   }
 
   /** Make a backup: becomes a request to this member's maker account, paid by the hub on delivery. */
@@ -1183,15 +1190,20 @@ export async function onCallCards(api: HandoverApi, maker: Deliverer) {
   const circles = await api.onCallFor(maker.id);
   return Promise.all(circles.map(async (c) => {
     const key = await maker.openCircleKey(c.cid, fromBase64(c.sealedKey));
-    return { cid: c.cid, name: c.name, opensAt: c.opensAt, waiting: await readCards(c, key, c.cid) };
+    return { cid: c.cid, name: c.name, opensAt: c.opensAt, waiting: await readCards(api, c, key, c.cid) };
   }));
 }
 
-async function readCards(list: WaitingView, key: Uint8Array, cid: string) {
+async function readCards(api: HandoverApi, list: WaitingView, key: Uint8Array, cid: string) {
+  // After a join-time draw a notice holds half the lock on the card that person wrote when they joined.
+  const halves = list.waiting.some((w) => fromBase64(w.card).length === HALF_CARD_BYTES);
+  const cards = halves ? (await api.circles.cards(cid)).cards : [];
   return Promise.all(list.waiting.map(async (w) => {
     let card: string | null = null;
-    try {
-      card = td.decode(cc.unpad(await cc.openForCircle(key, cid, WAITING_PURPOSE, fromBase64(w.card))));
+    const sealed = fromBase64(w.card);
+    if (sealed.length === HALF_CARD_BYTES) card = await openCard(sealed, toHex(key), cid, cards);
+    else try {
+      card = td.decode(cc.unpad(await cc.openForCircle(key, cid, WAITING_PURPOSE, sealed)));
     } catch {
       card = null; // sealed under another key: not from this circle's invite
     }
