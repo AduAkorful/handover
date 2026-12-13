@@ -219,7 +219,7 @@ export const request: Page = async ([idText], ctx) => {
       return [["Reserved. ", h("em", null, `Over to @${s!.handle}.`)], [
         track(2),
         h("p", null, "Nothing more to do. Your delivery will appear right here."),
-        lines([["Due by", when(v.deliveryDeadline)], ["Time left", left(v.deliveryDeadline, now())], ["If it's late", "money comes back by itself"]]),
+        lines([["Due by", when(v.deliveryDeadline)], ["Time left", left(v.deliveryDeadline, Date.now())], ["If it's late", "money comes back by itself"]]),
       ]];
     if (v.state === "DELIVERING") {
       const pre = await b.preview(id).catch(() => null);

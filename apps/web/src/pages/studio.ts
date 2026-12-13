@@ -107,7 +107,7 @@ function inboxItem(d: Deliverer, { request: r, text: sealedText, error, backup, 
   }
 
   return sheet("pink",
-    h("div", { class: "sheethead" }, h("span", null, `No. ${String(r.id).padStart(5, "0")}`), h("span", null, `Due in ${left(r.deliveryDeadline, now())}`)),
+    h("div", { class: "sheethead" }, h("span", null, `No. ${String(r.id).padStart(5, "0")}`), h("span", null, `Due in ${left(r.deliveryDeadline, Date.now())}`)),
     text != null ? h("p", { class: "quote" }, text) : h("p", { class: "err" }, `This request couldn't be read: ${error}`),
     h("div", { class: "amount" }, ckb(r.kind === "pooled" ? r.pledged : r.payoutAmount)),
     h("p", { class: "note" }, r.kind === "pooled"
@@ -266,7 +266,7 @@ async function onCall(d: Deliverer, ctx: Ctx) {
     open.length ? h("ul", { class: "list" }, open.map(({ c, w }) => h("li", null,
       h("div", { class: "head" }, h("span", null, c.name), h("span", { class: "price" }, ckb(w.amount))),
       h("p", { style: "white-space:pre-wrap" }, w.card?.trim() || "Their card is blank."),
-      h("span", { class: "tag" }, `Opens ${new Date(c.opensAt).toLocaleString()}. Paid on delivery.`),
+      h("span", { class: "tag" }, `Opens ${dayTime(c.opensAt)}. Paid on delivery.`),
       action("Make it", async () => {
         const t = await takeBackupOnCall(api, d, c.cid, w.id, now());
         rememberBackup(t.requestId, c.name, { card: w.card });
