@@ -1,7 +1,7 @@
 // Sharing a link: an invitation with the link's QR code as its stamp. One link is shown at a
 // time, so the one meant for the writers can't be sent to the person they're writing to.
 import { choices, dialog, h, icon, s, toast, type Kid } from "./dom.ts";
-import { isLocal } from "./env.ts";
+import { linksTravel } from "./env.ts";
 import { qr, sealRadius, underSeal } from "./qr.ts";
 
 export interface Share {
@@ -57,7 +57,7 @@ function big(x: Share) {
   dialog(x.title, (close) => [
     h("p", { class: "muted" }, "Point a phone's camera at it to open the link."),
     h("div", { class: "qr-big" }, stamp(x.link, `QR code for ${x.title}`)),
-    isLocal ? h("p", { class: "small muted" }, LOCAL) : null,
+    linksTravel() ? null : h("p", { class: "small muted" }, LOCAL),
     h("button", { class: "btn alt", type: "button", onclick: close }, "Close"),
   ]);
 }
@@ -78,7 +78,7 @@ function card(x: Share) {
         : h("button", { class: "btn", type: "button", onclick: () => copy(message, "Copied. Paste it in your chat.") }, icon("copy"), "Copy invite message"),
       h("button", { class: "btn alt", type: "button", onclick: () => copy(x.link, "Link copied.") }, icon("link"), "Copy link only")),
     x.note ? h("p", { class: "small muted" }, x.note) : null,
-    isLocal ? h("p", { class: "small muted" }, LOCAL) : null,
+    linksTravel() ? null : h("p", { class: "small muted" }, LOCAL),
   ];
 }
 
