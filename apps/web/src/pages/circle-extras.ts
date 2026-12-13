@@ -57,10 +57,10 @@ function secretBox(m: Member, v: CircleView) {
   const letters = v.settings.who === "one";
   const out = h("div", { class: "box" }, h("h3", null, "How the secret is kept"));
   if (letters) {
-    out.append(h("p", { class: "small muted", style: "margin:0" }, "Letters are sealed on each writer's phone to ", h("b", null, honoreeOf(v)), " and to a key we only release at the opening. Letters have no draw, so nothing goes on chain."));
+    out.append(h("p", { class: "small muted", style: "margin:0" }, "Letters are sealed on each writer's phone to ", h("b", null, honoreeOf(v)), " and to a key we only release at the opening. Letters have no draw, so nothing is written onchain."));
     return out;
   }
-  out.append(h("p", { class: "small muted", style: "margin:0" }, `${v.locked ? "Every phone shuffled the hat in turn and agreed" : "Every phone shuffles the hat in turn and agrees"} on the result before it's locked. The locked hat's record is written to CKB testnet, so anyone can check it never changed.`));
+  out.append(h("p", { class: "small muted", style: "margin:0" }, `${v.locked ? "Every phone shuffled the hat in turn and agreed" : "Every phone shuffles the hat in turn and agrees"} on the result before it ${v.locked ? "was" : "is"} locked. The locked hat's record is written to CKB testnet, so anyone can check it never changed.`));
   if (!v.locked) return out;
   const res = h("div", { style: "display:grid;gap:6px" });
   const show = (r: HatCheck | string) => {
@@ -452,7 +452,7 @@ function lettersBox(m: Member, v: CircleView, o: Opts) {
   opens.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const det = h("details", { open: !!o.lettersFor }, h("summary", { class: "btn plain sm" }, "Start letters for someone"),
     h("div", { style: "display:grid;gap:12px;margin-top:12px" },
-      p("Everyone else here gets an invite. They don't see it, and can't tell who's writing until it opens."),
+      p("Everyone else here gets an invite to write. The person it's for learns that letters are coming, but not who's writing until they open."),
       field("Who for", pick), field("What to write", prompt), field("Opens on", opens, "At 9 am that day. Writing closes an hour before."),
       err,
       action("Start letters", async () => {
