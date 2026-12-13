@@ -14,8 +14,8 @@ and sit under **Makers**.
 ## Rules for the screens
 
 - **Plain words.** The main screens never say escrow, invoice, hold, preimage, node,
-  keys, hash, signature or wallet. People "put down a promise", "seal" a piece and
-  "break the seal". The technical words appear only under **Advanced**: in Settings, on
+  keys, hash or signature ("Connect wallet" is the one exception). People "put down a promise", "seal" a piece and
+  "break the seal". The technical words appear only under **Advanced**: on
   the circle page's "How the secret is kept", and under a step error.
 - **No framework and no build step.** Pages are TypeScript that build DOM nodes with
   `h()`. Nothing uses `innerHTML`; names and pieces go in as text nodes.
@@ -70,15 +70,42 @@ delete waits), clear localStorage except `handover.wallet` and `handover.name`, 
 | `#/circle/:cid` | One circle through all its stages: sign-ups, draw, making and sealing, sealing closed, opening, after. Below the ring: people, settings, how the secret is kept, and the extras |
 | `#/money` | What's ready, what's set aside in promises and when each comes back, history, your record |
 | `#/makers` | On-call makers and the maker account: offers (for one person, or for a group to chip in on), backups to make, requests, deliver or decline |
-| `#/settings` | Your name in circles, a backup of this device, and the payment connection under Advanced |
+| `#/proof`, `#/proof/…` | Check a proof that someone finished a piece on time, from a link or a file |
+| `#/settings` | Your name in circles, your wallet, and a backup of this device |
 | `#/@handle`, `#/@handle/ask/:offer`, `#/r/:id`, `#/receipt/:id`, `#/requests` | The pay-on-delivery request screens |
 
 The circle page's extras (in `circle-extras.ts`): the promise, chip in, commission your
 piece, backups waiting for a maker, makers on call, the shelf, thank-you notes, the pot,
 run it again, letters from a circle, birthdays, and leave or cancel.
 
+## The wallet
+
+**Connect wallet** is the same for everyone, and nobody types an address. Behind it, `src/wallet.ts`
+runs a Fiber node inside the page, with one connection to the hub.
+
+- **JoyID** (or, on this computer, a test wallet) sends one ordinary CKB transfer to the page. The
+  page opens the connection itself. Disconnect closes it and sends everything back.
+- Signing in to JoyID goes there and back in the same tab. JoyID answers a payment only to a
+  popup, which an isolated page can't hear, so approval has its own page, `approve.html`.
+- Adding 50 CKB takes 212: 100 stays locked in the connection, 62 covers the change and fees. Both
+  come back on Disconnect. Each later top-up locks another 100.
+- **Being paid** takes room on the hub's side of the connection, and a new wallet has none. When
+  someone is owed more than their wallet can take in, the Makers page and the circle show **Get
+  ready to be paid** (`payReady` in `pages/connect.ts`). It opens a connection with nothing in it
+  of theirs to spend, and the hub puts in exactly what they're owed
+  (`apps/backend/src/rooms.ts`). Delivering waits until there's room, because a payment that
+  fails three times refunds the buyer.
+- The wallet runs only while Handover is open, in one tab; other tabs ask that one.
+- A Wallet button stays in the header once connected, with Disconnect in it.
+- Its keys stay in this browser and out of backups, because two copies running would lose money.
+
+What was tried and what happened: `experiments/e13`, and `experiments/e14` for being paid.
+
 ## Files
 
+- `approve.html`, `src/approve.ts`: where a JoyID payment is approved.
+- `src/wallet.ts`, `src/pages/connect.ts`: the wallet, and its button, card and Settings section.
+- `logo.svg`: the wax seal.
 - `index.html`, `src/styles.css`: the shell and the whole look.
 - `fonts/`: Gloock and Figtree (Latin and extended Latin), served by the app itself, with
   their SIL Open Font Licence texts. Keep those files next to the fonts. Other scripts fall
