@@ -218,12 +218,13 @@ export function dialog(title: string, build: (close: () => void) => Kid[]) {
   const layer = document.getElementById("layer")!;
   const back = document.activeElement as HTMLElement | null;
   const id = `dlg${Date.now()}`;
-  const close = () => { scrim.remove(); removeEventListener("keydown", esc); back?.focus?.(); };
+  const close = () => { scrim.remove(); removeEventListener("keydown", esc); removeEventListener("hashchange", close); back?.focus?.(); };
   const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
   const box = h("div", { class: "card dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": id }, h("h2", { id }, title), build(close));
   const scrim = h("div", { class: "scrim", onclick: (e: Event) => { if (e.target === scrim) close(); } }, box);
   layer.appendChild(scrim);
   addEventListener("keydown", esc);
+  addEventListener("hashchange", close); // going back on a phone leaves the box behind otherwise
   (box.querySelector("button, input, textarea, a") as HTMLElement | null)?.focus();
   return close;
 }
