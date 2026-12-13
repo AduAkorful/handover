@@ -4,7 +4,7 @@ A circle is a group where everyone secretly makes something for someone. Each pi
 sealed on the maker's phone, and everything opens together at a set time. This page
 explains it in the words the app uses.
 
-> Draft, 2026-12-08. Written alongside the web app; it describes what is built on testnet,
+> Draft, 2026-12-13. Written alongside the web app; it describes what is built on testnet,
 > not a live service.
 
 ## Kinds of circle
@@ -23,10 +23,11 @@ A loop needs at least 3 people; letters need the person plus one writer. The mos
 
 1. **Sign-ups.** The host shares the invite link. Everyone who joins picks a name and, in
    most circles, fills in a request card: what they'd love, what to avoid, formats they
-   like. Only the person who draws you ever reads it.
-2. **The draw.** When sign-ups close, every phone shuffles the hat in turn and agrees on
-   the result. Your phone learns who your person is. Nobody else does: not the other
-   members, not the host, not our server. The locked hat's record goes on CKB testnet, and
+   like. Only the person who draws you ever reads it. Your phone also shuffles the hat as
+   you join, and that's its whole part in the draw.
+2. **The draw.** When sign-ups close, the draw is done. Nobody has to be there. Next time
+   you open the circle, your phone checks that everyone shuffled fairly and learns who your
+   person is. Nobody else does: not the other members, not the host, not our server. The locked hat's record goes on CKB testnet, and
    "Check the hat" on the circle page lets anyone confirm it never changed. Letters have no
    draw.
 3. **Making.** You make your piece (writing, a picture or file up to 10 MB, or a link) and
@@ -42,7 +43,7 @@ A loop needs at least 3 people; letters need the person plus one writer. The mos
    is also where a group starts letters for someone's birthday or farewell.
 
 The app enforces the dates. A promise can be held for at most about 9 days, so sign-ups
-open at most 9 days before sealing closes. When a backup maker might be needed, sealing
+open at most 9 days before sealing closes. Sealing closes at least an hour after sign-ups. When a backup maker might be needed, sealing
 closes at least a day before the opening, so they have time.
 
 ## Promises
@@ -69,8 +70,9 @@ people from signing up and dropping out.
 
 When sealing closes and someone's piece is missing, a backup card appears with that
 person's request card (or the prompt) and no name. Any member whose own piece is sealed,
-the host, and makers the host put on call can take it. The maker makes the piece and is
-paid from the missed promise the moment it's delivered. It opens at the opening with
+the host, and makers the host put on call can take it. The card goes up when any
+member next opens the circle, so the person left waiting doesn't have to be around. The
+maker makes the piece and is paid from the missed promise the moment it's delivered. It opens at the opening with
 everything else.
 
 ## Extras
@@ -105,11 +107,16 @@ Our server is the thing the design protects you from.
 
 What we tell you plainly, on the circle page under "How the secret is kept":
 
-- **If you're left waiting and claim the kept promise,** your phone proves it to our
-  server, and that shows the server your place in the loop. Other members learn nothing,
-  and nothing changes for anyone whose piece arrived.
-- **The draw needs one honest shuffler.** If every shuffler worked with our server, the
-  loop could be traced. Shufflers are picked by a rule the server can't steer.
+- **Our server together with any one member could trace the loop.** So could our server
+  alone, if it got the invite link. Neither half is enough without the other.
+- **If someone misses,** the circle works out which place in the loop was theirs, and our
+  server learns it. When the person left waiting comes back, it learns theirs too. Other
+  members learn nothing, and nothing changes for anyone whose piece arrived.
+- **Our server could wrongly say someone missed,** and learn their place if another
+  member's phone believed it. Phones refuse when it contradicts what the circle page shows
+  them, but a server that lies in both places could get past that.
+- **The shuffle is new code that no expert has reviewed.** It follows a published method
+  and passes our own attack tests, which isn't the same thing.
 - **Names never shown** means we never learn who wrote what, but we still know who
   sealed on time.
 - **Anyone with the invite link** can read the circle's shared parts, such as request
