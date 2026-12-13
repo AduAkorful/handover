@@ -2,6 +2,7 @@
 import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
+import { get as httpGet } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, test } from "node:test";
@@ -504,11 +505,16 @@ test("every kind of circle the app offers can be created, and no other", async (
 test("http: create, the join page, a signed join, and errors as status codes", async () => {
   const { createApi } = await import("../src/api.ts");
   const { Service } = await import("../src/service.ts");
-  const server = createApi(new Service(svc.db, fiber, cfg), quiet, svc).listen(0, "127.0.0.1");
+  const server = createApi(new Service(svc.db, fiber, cfg), quiet, svc, undefined, undefined, () => "https://handover.example/").listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const post = (p: string, body: unknown) => fetch(base + p, { method: "POST", body: JSON.stringify(body) });
   try {
+    const hub = await (await fetch(`${base}/hub`)).json();
+    assert.equal(hub.site, "https://handover.example/");
+    assert.equal(hub.now, clock);
+    // An address that can't be read is refused, and the server stays up.
+    assert.equal(await new Promise((r) => httpGet({ port: new URL(base).port, path: "//" }, (res) => r(res.resume().statusCode))), 400);
     const host = await person("host"), ana = await person("ana");
     const cid = cc.newCircleId();
     const payload = { cid, name: "Zines", template: "exchange", settings: LOOP, promiseAmount: "0", joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 4 * DAY, host: keys(host) };

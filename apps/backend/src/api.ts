@@ -1,9 +1,11 @@
 // HTTP API. JSON in and out; amounts are decimal strings in the smallest unit.
-// No authentication yet: passkeys come with the web app. Bind to localhost until then.
+// Nobody logs in: whatever changes a maker's, backer's or member's things is signed with their own key.
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { CircleService } from "./circles.ts";
 import { bigintJson } from "./engine.ts";
+import type { Rooms } from "./rooms.ts";
 import type { Service } from "./service.ts";
 import { type Logger, UserError } from "./types.ts";
 
@@ -23,7 +25,7 @@ const route = (re: string) => new RegExp(`^/circles/${CID}${re}$`);
 const memberParam = (url: URL) => (url.searchParams.has("member") ? Number(url.searchParams.get("member")) : undefined);
 
 /** Sealed circles (deliverables/29 §5.2). Every write is a signed envelope: { payload, time, sig, member }. */
-function circleRoutes(c: CircleService): [string, RegExp, Handler][] {
+function circleRoutes(c: CircleService, node?: HubNode, site?: () => string | null): [string, RegExp, Handler][] {
   return [
     ["POST", /^\/circles$/, (_m, b) => c.create(b)],
     ["GET", /^\/circles\/c\/([A-Za-z0-9_-]{12})$/, (m) => c.publicView(m[1])],
@@ -69,13 +71,32 @@ function circleRoutes(c: CircleService): [string, RegExp, Handler][] {
     ["POST", route("/birthday"), (m, b) => c.setBirthday(m[1], b)],
     ["GET", /^\/requests\/(\d+)\/thanks$/, (m) => c.thanksFor(Number(m[1]))],
     ["GET", /^\/deliverers\/(\d+)\/on-call$/, (m) => c.onCallFor(Number(m[1]))],
-    ["GET", /^\/hub$/, () => ({ publicKey: c.hubKey?.publicKey ?? null, chain: c.chain })],
+    ["GET", /^\/hub$/, () => ({ publicKey: c.hubKey?.publicKey ?? null, chain: c.chain, node: node ?? null, site: site?.() ?? null, now: c.now() })],
   ];
 }
 
-export function createApi(svc: Service, log: Logger, circles?: CircleService) {
+/** Where a wallet inside a web page connects: the hub's node over WebSocket. */
+export interface HubNode { pubkey: string; address: string }
+
+/** `at`: how pages reach the node, e.g. /dns4/hub.example/tcp/443/wss. The node's id is added from its public key. */
+export function hubNode(at: string, pubkey: string): HubNode {
+  const id = `1220${createHash("sha256").update(Buffer.from(pubkey, "hex")).digest("hex")}`;
+  return { pubkey, address: `${at}/p2p/${base58(BigInt(`0x${id}`))}` };
+}
+
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function base58(n: bigint) {
+  let out = "";
+  for (; n > 0n; n /= 58n) out = B58[Number(n % 58n)] + out;
+  return out;
+}
+
+/** `site`: where people open the app, for invite links. Null when only this computer can. */
+export function createApi(svc: Service, log: Logger, circles?: CircleService, node?: HubNode, rooms?: Rooms, site?: () => string | null) {
   const routes: [string, RegExp, Handler][] = [
-    ...(circles ? circleRoutes(circles) : []),
+    ...(circles ? circleRoutes(circles, node, site) : []),
+    ...(rooms ? [["POST", /^\/deliverers\/(\d+)\/wallet$/, (m, b) => rooms.forMaker(Number(m[1]), b)] as [string, RegExp, Handler]] : []),
+    ...(rooms && circles ? [["POST", route("/wallet"), (m, b) => rooms.forMember(m[1], b)] as [string, RegExp, Handler]] : []),
     ["GET", /^\/health$/, () => ({ ok: true })],
     ["POST", /^\/deliverers$/, (_m, b) => svc.registerDeliverer({
       handle: b.handle, displayName: b.displayName, x25519PublicKey: b.x25519PublicKey, signingPublicKey: b.signingPublicKey,
