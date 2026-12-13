@@ -108,7 +108,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
     if (d.who === "loop" && d.sealBy < d.joinBy + DAY) return "Sealing needs to close at least a day after sign-ups, so there's time for the draw.";
     if (d.who === "one" && d.sealBy < d.joinBy) return "Sealing can't close before sign-ups do.";
     const gap = d.miss === "backup" ? DAY : HOUR;
-    if (d.opensAt < d.sealBy + gap) return d.miss === "backup" ? "Open at least a day after sealing closes, so a backup maker has time." : "Open at least an hour after sealing closes.";
+    if (d.opensAt < d.sealBy + gap) return d.miss === "backup" ? "Open at least a day after sealing closes, so someone has time to step in." : "Open at least an hour after sealing closes.";
     let p: bigint;
     try { p = promiseShannons(); } catch (e) { return message(e); }
     if (p > 0n && d.miss === "none") return "With a promise, choose what happens to it if someone misses.";
@@ -122,7 +122,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
     const isOne = d.who === "one";
     const noPromise = d.promise === "0";
     if (isOne) d.ask = "host";
-    if (noPromise) { d.miss = "none"; d.recordShare = "off"; }
+    if (noPromise) { d.miss = isOne ? "none" : d.miss === "pot" ? "backup" : d.miss; d.recordShare = "off"; }
     else if (isOne && d.miss === "backup") d.miss = "pot";
     else if (d.miss === "none") d.miss = isOne ? "pot" : "backup";
     const date = (label: string, key: "joinBy" | "sealBy" | "opensAt", help?: string) => {
@@ -155,10 +155,10 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
         isOne || t.id === "own" ? null : asked,
         h("div", { class: "srow" }, h("h3", null, "What people can seal"), sealPicker()),
         h("div", { class: "srow" }, h("h3", null, "If someone misses"),
-          choices("If someone misses", noPromise ? [{ v: "none", l: LABELS.miss.none }] : [
+          choices("If someone misses", noPromise ? [...(isOne ? [] : [{ v: "backup" as const, l: LABELS.stepIn }]), { v: "none" as const, l: LABELS.miss.none }] : [
             ...(isOne ? [] : [{ v: "backup" as const, l: LABELS.miss.backup }]), { v: "pot" as const, l: "Promise goes to the group pot" },
           ], d.miss, (v) => { d.miss = v as any; refresh(); }),
-          noPromise ? h("p", { class: "small muted" }, "Add a promise to choose a backup maker or a group pot.") : null),
+          noPromise ? h("p", { class: "small muted" }, isOne ? "Add a promise to send it to a group pot." : "Without a promise, stepping in is a kindness. Add a promise to pay a backup maker or a group pot.") : null),
         noPromise ? null : h("div", { class: "srow" }, h("h3", null, "People with a record"),
           choices("People with a record", [
             { v: "off", l: "Same for everyone" }, { v: "half", l: "They put down half" }, { v: "none", l: "They put down nothing" },
