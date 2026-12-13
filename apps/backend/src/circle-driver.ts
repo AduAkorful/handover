@@ -132,7 +132,7 @@ export class CircleDriver {
         if (!before || before.state === "OPENED" || before.state === "CANCELLED") return;
         await this.stepCircle(before);
         const after = this.circle(id)!;
-        if (after.state === before.state && after.draw_attempt === before.draw_attempt && after.record_tx_hash === before.record_tx_hash) return;
+        if (after.state === before.state && after.draw_attempt === before.draw_attempt && after.record === before.record && after.record_tx_hash === before.record_tx_hash) return;
       }
     } catch (e) {
       if (!(e instanceof TransitionError)) this.log.error("circle step failed", { circle: id, error: e instanceof Error ? e.message : String(e) });
@@ -152,6 +152,7 @@ export class CircleDriver {
         if (c.record) return this.lockHat(c);
         // Promises are held only until sealing closes: a draw still running then can't finish.
         if (now >= c.seal_by) return this.cancelLate(c);
+        if (this.svc.hat.row(c.id)) return this.svc.hat.fix(c);
         if (now >= (c.draw_started_at ?? 0) + DRAW_TIMEOUT_MS) return this.svc.drawTimedOut(c);
         return this.laterCircle(c.id, Math.min((c.draw_started_at ?? now) + DRAW_TIMEOUT_MS, c.seal_by));
       case "MAKING":

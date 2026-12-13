@@ -385,6 +385,7 @@ export class CircleService {
     tx(this.db, () => {
       const cur = this.circle(cid);
       if (cur.state !== "DRAWING" || p.attempt !== cur.draw_attempt) throw new UserError("not taking onions for this attempt", 409);
+      if (this.hat.row(cur.id)) throw new UserError("this circle drew as people joined", 409);
       if (!this.inDraw(cur, m.id)) throw new UserError("you're not in this draw", 403);
       const k = this.shufflerIds(cur).length;
       if (blob.length !== onionBytes(k, 0)) throw new UserError(`an onion is ${onionBytes(k, 0)} bytes here`);
@@ -489,15 +490,14 @@ export class CircleService {
   lockView(cid: string) {
     const c = this.circle(cid);
     if (!c.record) throw new UserError("the draw isn't locked yet", 409);
+    const tail = { finalHash: c.final_list_sha256, openingPublic: c.opening_public, opensAt: c.opens_at, record: c.record, recordTxHash: c.record_tx_hash };
+    // The seats as X25519 keys, once someone has opened the app and taken the circle's lock off.
+    if (this.hat.row(c.id)) return { attempt: 0, finalList: this.hat.seatsOf(c.id)?.map((x) => seatKey(point(x))) ?? null, ...tail };
     const k = this.shufflerIds(c).length;
     return {
       attempt: c.draw_attempt,
       finalList: this.roundList(c, k - 1)!.map((x) => toHex(x)),
-      finalHash: c.final_list_sha256,
-      openingPublic: c.opening_public,
-      opensAt: c.opens_at,
-      record: c.record,
-      recordTxHash: c.record_tx_hash,
+      ...tail,
     };
   }
 
@@ -679,7 +679,7 @@ export class CircleService {
       const n = this.drawMembers(c).length;
       if (n < MIN_LOOP || !this.hostIn(c)) return this.cancelFrom(c, !this.hostIn(c) ? "host_missing" : "too_few");
       moveCircle(this.db, c.id, "OPEN", "DRAWING", "scheduler", { members: n }, {
-        shufflers: JSON.stringify(this.shufflerOrder(c)), draw_attempt: 0, draw_started_at: now,
+        shufflers: this.hat.row(c.id) ? null : JSON.stringify(this.shufflerOrder(c)), draw_attempt: 0, draw_started_at: now,
       });
     });
   }
