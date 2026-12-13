@@ -156,26 +156,64 @@ const NO_PATH = /no path found/i;
 /** A direct peer rejects a probe in well under a second. */
 const PROBE_WAIT_MS = 10_000;
 
+/** One call to a node. `params` is the method's single argument, or undefined for none. */
+export type FiberCall = (method: string, params?: unknown) => Promise<any>;
+
 /**
+ * A node's JSON-RPC over HTTP.
+ *
  * `token`: a Biscuit for a node started with `rpc.biscuit_public_key`, sent as a Bearer
  * token. fnn checks it per method, so a token can allow paying without allowing channel
  * changes.
  */
-export function createFiberClient(url: string, opts: { timeoutMs?: number; token?: string } = {}): FiberClient {
+export function httpCall(url: string, opts: { timeoutMs?: number; token?: string } = {}): FiberCall {
   let id = 0;
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (opts.token) headers.authorization = `Bearer ${opts.token}`;
-  async function call(method: string, params: unknown): Promise<any> {
+  return async (method, params) => {
     const res = await fetch(url, {
       method: "POST",
       headers,
-      body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params: [params] }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params: params === undefined ? [] : [params] }),
       signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
     });
     const body: any = await res.json();
     if (body.error) throw new FiberRpcError(method, body.error.code, body.error.message);
     return body.result;
-  }
+  };
+}
+
+/** A connection someone asked this node for, which it hasn't answered yet. */
+export interface ChannelRequest { channelId: Hex; peerPubkey: string; theirs: bigint }
+/** What a hub needs to answer connection requests itself (its node's auto-accept turned off). */
+export interface ChannelDesk {
+  requests(): Promise<ChannelRequest[]>;
+  accept(channelId: Hex, funding: bigint): Promise<void>;
+  /** The lock the node's own onchain money sits under, to look up how much it can still put in. */
+  fundingLock(): Promise<{ code_hash: Hex; hash_type: string; args: Hex }>;
+}
+export function createChannelDesk(call: FiberCall): ChannelDesk {
+  return {
+    async requests() {
+      const { channels } = await call("list_channels", { only_pending: true });
+      // Ours to answer, in CKB, and with nothing agreed yet. Once answered it's listed again under
+      // its lasting id, with the greeting (INIT_SENT) flags set.
+      return channels
+        .filter((c: any) => c.is_acceptor && c.state?.state_name === "NegotiatingFunding" && !/INIT_SENT/.test(String(c.state.state_flags)) && !c.channel_outpoint && !c.failure_detail && !c.funding_udt_type_script)
+        .map((c: any) => ({ channelId: c.channel_id, peerPubkey: c.pubkey, theirs: BigInt(c.remote_balance) }));
+    },
+    async accept(channelId, funding) {
+      await call("accept_channel", { temporary_channel_id: channelId, funding_amount: hx(funding) });
+    },
+    async fundingLock() {
+      return (await call("node_info")).default_funding_lock_script;
+    },
+  };
+}
+
+/** `at`: a node's RPC address, or a way to call one that has no address (the node inside the web page). */
+export function createFiberClient(at: string | FiberCall, opts: { timeoutMs?: number; token?: string } = {}): FiberClient {
+  const call = typeof at === "string" ? httpCall(at, opts) : at;
 
   // Payee → the last probe sent to it, so a payee that sits on one can't tie up a second.
   const probes = new Map<string, Hex>();
