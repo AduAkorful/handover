@@ -377,6 +377,30 @@ export class CircleService {
 
   // ---------- the draw ----------
 
+  /** The hub's half of a new circle's lock: the host needs it to put in the first entry. */
+  drawLock(b: { cid?: unknown; circlePub?: unknown }) {
+    return this.hat.lockFor(b?.cid, b?.circlePub);
+  }
+  hatView(cid: string) {
+    return this.hat.view(this.circle(cid));
+  }
+  hatAudit(cid: string) {
+    return this.hat.audit(this.circle(cid));
+  }
+  postSeats(cid: string, body: unknown) {
+    return this.hat.postSeats(this.circle(cid), body);
+  }
+  postMissed(cid: string, body: unknown) {
+    return this.hat.postMissed(this.circle(cid), body, this.now());
+  }
+  async claimWaiting(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "claim-waiting");
+    return this.hat.claim(c, m, parse(s.payload));
+  }
+
+  // The older draw, for circles made before people drew as they joined: onions, turns, then everyone's go.
+
   async postOnion(cid: string, s: Signed) {
     const c = this.circle(cid);
     const m = await this.signer(c, s, "onion");
@@ -854,13 +878,14 @@ export class CircleService {
     const c = this.circle(cid);
     const m = await this.signer(c, s, "waiting");
     const p = parse(s.payload);
+    if (this.hat.row(c.id)) throw new UserError("in this circle the notice goes up by itself", 409);
     if (c.state !== "BACKUP") throw new UserError("backups are asked for after sealing closes, before the opening", 409);
     if (m.state !== "IN" || m.role !== "member") throw new UserError("you're not in this circle", 403);
     if (!KEY.test(p.drawPrivate ?? "") || !KEY.test(p.backupKey ?? "") || !KEY.test(p.reviewKey ?? "")) throw new UserError("drawPrivate, backupKey and reviewKey are required");
     const card = b64(p.card, "card");
     if (card.length !== WAITING_CARD_BYTES) throw new UserError(`a waiting card is ${WAITING_CARD_BYTES} bytes`);
     const drawKey = await publicFromPrivate(p.drawPrivate);
-    if (!this.lockView(cid).finalList.includes(drawKey)) throw new UserError("that draw key isn't in this circle's draw", 403);
+    if (!this.lockView(cid).finalList!.includes(drawKey)) throw new UserError("that draw key isn't in this circle's draw", 403);
     const tags = (this.db.prepare("select tag from pieces where circle_id = ?").all(c.id) as { tag: Uint8Array }[]).map((r) => new Uint8Array(r.tag));
     if ((await findMyTags({ publicKey: drawKey, privateKey: p.drawPrivate }, tags, c.cid)).length)
       throw new UserError("a piece was sealed for you; it opens at the opening", 409);
@@ -870,7 +895,7 @@ export class CircleService {
         throw new UserError("you've already asked for a backup", 409);
       // The kept promise that pays for this backup, or the person waiting if nobody makes it.
       const funds = this.db.prepare(
-        "select id from promises where circle_id = ? and state = 'KEPT' and id not in (select promise_id from waiting) order by id limit 1",
+        "select id from promises where circle_id = ? and state = 'KEPT' and id not in (select promise_id from waiting where promise_id is not null) order by id limit 1",
       ).get(c.id) as { id: number } | undefined;
       if (!funds) {
         // Settling a missed promise takes a moment after sealing closes: say so, and the device asks again.
@@ -902,12 +927,15 @@ export class CircleService {
   waitingList(cid: string) {
     const c = this.circle(cid);
     const rows = this.db.prepare("select * from waiting where circle_id = ? order by id").all(c.id) as unknown as WaitingRow[];
+    // After a join-time draw the key is the seat's, which the circle knows already: it's how the person waiting finds their notice.
+    const bySeat = this.hat.row(c.id) != null;
     return {
       state: c.state,
       waiting: rows.map((w) => ({
         id: w.id, state: w.state, card: Buffer.from(w.card).toString("base64"), requestId: w.request_id,
         amount: this.noticeAmount(w).toString(), unpaid: w.promise_id == null,
-        ...(w.promise_id == null ? { backupKey: w.backup_key, piece: this.volunteerPiece(w) } : {}),
+        ...(w.promise_id == null || bySeat ? { backupKey: w.backup_key } : {}),
+        ...(w.promise_id == null ? { piece: this.volunteerPiece(w) } : {}),
       })),
     };
   }
