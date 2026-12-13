@@ -68,15 +68,14 @@ is the maker of the group gift.
 
 1. **mika** opens **Makers**, sets up a maker account and adds an offer. Tick **For a
    group: several people chip in**, set the smallest share (for example 5 CKB) and the goal
-   (for example 10 CKB), and set **Delivered within 1 hour**. With the letters template's
-   default dates there's two hours between sealing closing and the opening, and the gift
-   is due an hour before the opening, so the window must be 1 hour or less.
+   (for example 10 CKB), and pick how long delivery takes. Chipping in closes early enough
+   for the maker to deliver before the opening. If that would leave less than an hour to
+   chip in, the app says so and asks for a quicker maker.
 2. **ama** opens **Start a circle → Letters for someone**, sets "Who is it for?" to
    `juno`, and creates it. The invite page has two tabs, each with its link and QR
    code: **The writers** and **Only juno**.
-3. **juno** opens her own link and joins. **kofi** joins from the writers' link.
-4. On ama's circle page, under **Chip in for a gift**, ama enters `mika`, presses **Find
-   their offers**, picks the group offer, writes a note for the circle and starts the chip
+3. **juno** opens the second link and joins. **kofi** joins from the writers' link.
+4. On ama's circle page, under **Chip in for a gift**, ama enters `mika`, presses **See their offers**, picks the group offer, writes a note for the circle and starts the chip
    in.
 5. **ama** and **kofi** each chip in. When the goal is reached, the gift is funded.
 6. Press **Skip ahead: sign-ups close**. **mika** delivers the gift from Makers and is
