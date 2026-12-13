@@ -60,14 +60,18 @@ function secretBox(m: Member, v: CircleView) {
     out.append(h("p", { class: "small muted", style: "margin:0" }, "Letters are sealed on each writer's phone to ", h("b", null, honoreeOf(v)), " and to a key we only release at the opening. Letters have no draw, so nothing is written onchain."));
     return out;
   }
-  out.append(h("p", { class: "small muted", style: "margin:0" }, `${v.locked ? "Every phone shuffled the hat in turn and agreed" : "Every phone shuffles the hat in turn and agrees"} on the result before it ${v.locked ? "was" : "is"} locked. The locked hat's record is written to CKB testnet, so anyone can check it never changed.`));
+  const joined = v.draw === "join";
+  out.append(h("p", { class: "small muted", style: "margin:0" }, joined
+    ? `Everyone's phone shuffles the hat once, as they join, so we can't see who has whom. ${v.locked ? "It was locked when sign-ups closed, and" : "It locks when sign-ups close, and"} its record is written to CKB testnet, so anyone can check it never changed.`
+    : `${v.locked ? "Every phone shuffled the hat in turn and agreed" : "Every phone shuffles the hat in turn and agrees"} on the result before it ${v.locked ? "was" : "is"} locked. The locked hat's record is written to CKB testnet, so anyone can check it never changed.`));
+  if (joined) out.append(h("p", { class: "small muted", style: "margin:0" }, "Share the invite link only with the group. If our server got hold of it, or worked together with someone in the circle, it could trace the loop."));
   if (!v.locked) return out;
   const res = h("div", { style: "display:grid;gap:6px" });
   const show = (r: HatCheck | string) => {
     if (typeof r === "string") { res.replaceChildren(h("p", { class: "err" }, r)); return; }
     const ok = (b: boolean, t: string) => h("div", { class: "row small" }, b ? icon("check") : h("span", { class: "err" }, "✕"), t);
     res.replaceChildren(
-      ok(r.finalListMatches, "The hat locked is the one your phone agreed to"),
+      ok(r.finalListMatches, joined ? "Everyone's shuffle checks out, yours included" : "The hat locked is the one your phone agreed to"),
       ok(r.mySeatOnce, "You're in it exactly once"),
       ok(r.recordMatches, "Its record matches what your phone saw"),
       ok(r.onchain, r.onchain ? "The record is on CKB testnet" : r.chainStatus === "offchain" ? "This test server kept the record offchain" : `On CKB testnet: ${r.chainStatus}`),
