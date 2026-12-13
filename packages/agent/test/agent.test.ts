@@ -175,7 +175,7 @@ test("daily limit, open limit, and money coming back when nothing is delivered",
   await assert.rejects(agent.ask({ handle: "ama", offerId, text: "three", maxPrice: PRICE }), /daily limit/);
   await waitHeld(agent, a.requestId);
   // The deliverer declines one: its money is released and stops counting.
-  await createApi(base).decline(a.requestId);
+  await deliverer.decline(a.requestId);
   const back = await agent.wait(a.requestId, 5);
   assert.equal(back.outcome, "returned");
   assert.match(back.next, /money is returned/);

@@ -105,10 +105,13 @@ export function createApi(svc: Service, log: Logger, circles?: CircleService, no
     ["GET", /^\/deliverers\/@([a-z0-9_]+)\/reviews$/, (m) => svc.reviews(m[1])],
     ["GET", /^\/deliverers\/(\d+)\/inbox$/, (m) => svc.inbox(Number(m[1]))],
     ["POST", /^\/deliverers\/(\d+)\/slots$/, (m, b) => svc.addSlots(Number(m[1]), b.slots, b.signature)],
-    ["POST", /^\/offers$/, (_m, b) => svc.createOffer({
-      delivererId: b.delivererId, title: b.title, description: b.description, price: b.price, deliveryWindowSec: b.deliveryWindowSec,
-      pooled: b.pooled === true, goal: b.goal,
-    })],
+    ["POST", /^\/offers$/, async (_m, b) => {
+      const o = await svc.signedByMaker(b.delivererId, "offer", b);
+      return svc.createOffer({
+        delivererId: b.delivererId, title: o.title, description: o.description, price: o.price, deliveryWindowSec: o.deliveryWindowSec,
+        pooled: o.pooled === true, goal: o.goal,
+      });
+    }],
     ["POST", /^\/pools$/, (_m, b) => svc.createPool({
       offerId: b.offerId, text: b.text, fundingPeriodSec: b.fundingPeriodSec, amount: b.amount,
       buyerPublicKey: b.buyerPublicKey, reviewPublicKey: b.reviewPublicKey,
@@ -132,7 +135,12 @@ export function createApi(svc: Service, log: Logger, circles?: CircleService, no
     ["POST", /^\/requests\/(\d+)\/subcontract\/end$/, (m, b) => svc.endSubcontract(Number(m[1]), { signature: b.signature })],
     ["POST", /^\/requests\/(\d+)\/subcontract\/held$/, (m, b) => svc.subHeld(Number(m[1]), { signature: b.signature })],
     ["POST", /^\/requests\/(\d+)\/subcontract\/margin$/, (m, b) => svc.subMargin(Number(m[1]), { sealedInvoice: b.sealedInvoice, signature: b.signature })],
-    ["POST", /^\/requests\/(\d+)\/decline$/, (m) => svc.decline(Number(m[1]))],
+    ["POST", /^\/requests\/(\d+)\/decline$/, async (m, b) => {
+      const id = Number(m[1]);
+      const p = await svc.signedByMaker(svc.makerOf(id), "decline", b);
+      if (p.requestId !== id) throw new UserError("signed for another request", 401);
+      return svc.decline(id);
+    }],
     ["POST", /^\/requests\/(\d+)\/deliver$/, (m, b) => {
       if (Array.isArray(b.backers)) return svc.deliverPooled(Number(m[1]), {
         ciphertext: b64(b.ciphertext, "ciphertext"), preview: preview(b.preview),

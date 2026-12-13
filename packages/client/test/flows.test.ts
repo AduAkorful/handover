@@ -11,7 +11,7 @@ import { Driver } from "../../../apps/backend/src/driver.ts";
 import { Service } from "../../../apps/backend/src/service.ts";
 import { DEFAULT_CONFIG } from "../../../apps/backend/src/types.ts";
 import { FakeFiber } from "../../../apps/backend/test/fake-fiber.ts";
-import type { Hex } from "../../crypto/src/handover.ts";
+import { generateEd25519, type Hex, type KeyPair, makerMessage, sign } from "../../crypto/src/handover.ts";
 import {
   ApiError, Buyer, createApi, Deliverer, externalWalletPayer, fiberNodeInvoicer, MemoryStore, type Payer, VerificationError, verifiedReviews,
 } from "../src/index.ts";
@@ -142,6 +142,30 @@ test("decline: the buyer is released and there is nothing to open", async () => 
   assert.equal(v.state, "RELEASED");
   assert.equal(v.releaseReason, "declined");
   await assert.rejects(buyer.open(id), /RELEASED/);
+});
+
+test("only the maker can decline their requests or post offers in their name", async () => {
+  const id = await paidRequest(buyerWith(walletPayer()));
+  const api = createApi(base), me = (await api.profile("ama")).id;
+  const other = await generateEd25519();
+  const signed = async (key: KeyPair, action: "offer" | "decline", body: object, time = Date.now()) => {
+    const payload = JSON.stringify(body);
+    return { payload, time, signature: await sign(key, await makerMessage({ delivererId: me, action, payload, time })) };
+  };
+  const refused = (p: Promise<unknown>) => assert.rejects(p, (e: ApiError) => e instanceof ApiError && e.status === 401);
+  const offer = { title: "Not mine", price: "1", deliveryWindowSec: 3600 };
+  await refused(api.decline(id, {} as never));
+  await refused(api.decline(id, await signed(other, "decline", { requestId: id })));
+  await refused(api.createOffer({ delivererId: me, ...offer } as never));
+  await refused(api.createOffer({ delivererId: me, ...(await signed(other, "offer", offer)) }));
+
+  const mine: KeyPair = (deliverer as any).s.ed25519;
+  await refused(api.decline(id, await signed(mine, "decline", { requestId: id + 1 })));
+  await refused(api.decline(id, await signed(mine, "offer", { requestId: id })));
+  await refused(api.decline(id, await signed(mine, "decline", { requestId: id }, Date.now() - 600_000)));
+  await refused(api.decline(id, { ...(await signed(mine, "decline", { requestId: 0 })), payload: JSON.stringify({ requestId: id }) }));
+  assert.equal((await api.request(id)).state, "OPEN");
+  assert.equal((await api.decline(id, await signed(mine, "decline", { requestId: id }))).state, "RELEASED");
 });
 
 test("deliverer device: reload checks keys, hashes are topped up without overlap", async () => {

@@ -3,6 +3,9 @@ import type { RecordLock } from "./ckb.ts";
 import type { Hex } from "../../crypto/src/handover.ts";
 import type { Receipt } from "../../crypto/src/receipt.ts";
 
+/** A maker's signed instruction: `payload` is the JSON text the signature covers. */
+export interface SignedByMaker { payload: string; time: number; signature: Hex }
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -279,9 +282,9 @@ export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.
     inbox: (delivererId: number) => get<AnyRequestView[]>(`/deliverers/${delivererId}/inbox`),
     addSlots: (delivererId: number, slots: { slot: number; paymentHash: Hex }[], signature: Hex) =>
       post<{ added: number; available: number }>(`/deliverers/${delivererId}/slots`, { slots, signature }),
-    createOffer: (b: {
-      delivererId: number; title: string; description?: string; price: string; deliveryWindowSec: number; pooled?: boolean; goal?: string;
-    }) => post<{ id: number }>("/offers", b),
+    /** Name the wallet a maker is paid into; says whether it has room for what they're owed. */
+    nameWallet: (delivererId: number, b: { pubkey: string; time: number; signature: Hex }) => post<RoomView>(`/deliverers/${delivererId}/wallet`, b),
+    createOffer: (b: SignedByMaker & { delivererId: number }) => post<{ id: number }>("/offers", b),
     createRequest: (b: { offerId: number; buyerPublicKey: Hex; reviewPublicKey: Hex; requestCiphertext: string }) =>
       post<PledgeResult>("/requests", b),
     createPool: (b: { offerId: number; text: string; fundingPeriodSec: number; amount: string; buyerPublicKey: Hex; reviewPublicKey: Hex }) =>
@@ -292,7 +295,7 @@ export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.
     request: (id: number) => get<AnyRequestView>(`/requests/${id}`) as Promise<any>,
     pool: (id: number, paymentHash?: Hex) => get<PoolView>(`/requests/${id}${paymentHash ? `?hash=${paymentHash}` : ""}`),
     events: (id: number) => get<unknown[]>(`/requests/${id}/events`),
-    decline: (id: number) => post<RequestView>(`/requests/${id}/decline`),
+    decline: (id: number, b: SignedByMaker) => post<RequestView>(`/requests/${id}/decline`, b),
     deliver: (id: number, b: DeliverBody) => post<RequestView>(`/requests/${id}/deliver`, b),
     deliverPooled: (id: number, b: DeliverPooledBody) => post<PoolView>(`/requests/${id}/deliver`, b),
     subcontract: (id: number, b: { subHandle: string; margin: string; handoff: string; delegation: Hex }) =>

@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { giftMessage, SEALED_CHIP_IN_MAKER_BYTES } from "../../../packages/crypto/src/circles.ts";
 import {
-  commitmentMessage, delegationMessage, leaveMessage, MAX_REVIEW_TEXT_BYTES, reviewMessage, sha256, slotBatchMessage, subEndMessage,
+  commitmentMessage, delegationMessage, leaveMessage, makerMessage, MAX_REVIEW_TEXT_BYTES, reviewMessage, sha256, slotBatchMessage, subEndMessage,
   subHeldMessage, subMarginMessage, toHex, verify,
 } from "../../../packages/crypto/src/handover.ts";
 import type { Receipt } from "../../../packages/crypto/src/receipt.ts";
@@ -114,6 +114,25 @@ export class Service {
   }
 
   /** A pooled offer: `price` is the smallest pledge, `goal` the total the deliverer needs to start. */
+  /** Reads what a maker signed: { payload, time, signature }, where payload is JSON text. */
+  async signedByMaker(delivererId: number, action: "offer" | "decline", s: { payload?: unknown; time?: unknown; signature?: unknown }): Promise<any> {
+    if (!Number.isSafeInteger(delivererId)) throw new UserError("delivererId is required");
+    const d = this.deliverer(delivererId);
+    if (typeof s.payload !== "string" || typeof s.signature !== "string" || !SIG.test(s.signature)) throw new UserError("this has to be signed by the maker", 401);
+    if (!Number.isSafeInteger(s.time) || Math.abs(Date.now() - (s.time as number)) > MAX_SKEW_MS) throw new UserError("time is missing or more than 2 minutes off", 401);
+    if (!(await verify(d.signing_public_key, await makerMessage({ delivererId, action, payload: s.payload, time: s.time as number }), s.signature)))
+      throw new UserError("signature doesn't verify", 401);
+    let p: unknown;
+    try { p = JSON.parse(s.payload); } catch { throw new UserError("payload must be JSON"); }
+    if (p === null || typeof p !== "object") throw new UserError("payload must be an object");
+    return p;
+  }
+
+  /** Who a request is for. */
+  makerOf(requestId: number): number {
+    return this.req(requestId).deliverer_id;
+  }
+
   createOffer(p: {
     delivererId: number; title: string; description?: string; price: string; deliveryWindowSec: number; pooled?: boolean; goal?: string;
   }) {

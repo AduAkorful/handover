@@ -131,12 +131,18 @@ export class Deliverer {
     if (freeSlots < (this.opts.minFreeSlots ?? 10)) await this.topUp();
   }
 
+  private async sign(action: "offer" | "decline", body: object) {
+    const payload = JSON.stringify(body), time = Date.now();
+    return { payload, time, signature: await c.sign(this.s.ed25519, await c.makerMessage({ delivererId: this.id, action, payload, time })) };
+  }
+
   /** For a pooled offer `priceShannons` is the smallest pledge and `goalShannons` the total needed. */
-  createOffer(p: { title: string; description?: string; priceShannons: bigint; deliveryWindowSec: number; goalShannons?: bigint }) {
-    return this.api.createOffer({
-      delivererId: this.id, title: p.title, description: p.description, price: p.priceShannons.toString(), deliveryWindowSec: p.deliveryWindowSec,
+  async createOffer(p: { title: string; description?: string; priceShannons: bigint; deliveryWindowSec: number; goalShannons?: bigint }) {
+    const offer = {
+      title: p.title, description: p.description, price: p.priceShannons.toString(), deliveryWindowSec: p.deliveryWindowSec,
       ...(p.goalShannons != null ? { pooled: true, goal: p.goalShannons.toString() } : {}),
-    });
+    };
+    return this.api.createOffer({ delivererId: this.id, ...(await this.sign("offer", offer)) });
   }
 
   async inbox(): Promise<InboxItem[]> {
@@ -165,8 +171,14 @@ export class Deliverer {
     }));
   }
 
-  decline(requestId: number) {
-    return this.api.decline(requestId);
+  /** Tell the hub which wallet to pay, by its node's public key. Real time: payments run on it. */
+  async nameWallet(pubkey: string) {
+    const time = Date.now();
+    return this.api.nameWallet(this.id, { pubkey, time, signature: await c.sign(this.s.ed25519, c.walletMessage({ pubkey, time })) });
+  }
+
+  async decline(requestId: number) {
+    return this.api.decline(requestId, await this.sign("decline", { requestId }));
   }
 
   /**
