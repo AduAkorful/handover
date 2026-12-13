@@ -436,7 +436,7 @@ function runAgainBox(m: Member, v: CircleView) {
       const next = await m.runAgain({ handle: m.handle, joinBy, sealBy: joinBy + gapSeal, opensAt: joinBy + gapSeal + gapOpen, card: m.card });
       adopt(next.member);
       rememberInvite(next.member.cid, { code: next.code, circleKey: next.circleKey, honoreeCode: next.honoreeCode ?? null });
-      location.hash = `#/new/invite/${next.member.cid}`;
+      location.hash = next.member.unpaid ? promiseLater(next.member, "The next round is made") : `#/new/invite/${next.member.cid}`;
     }, { errEl: err }));
 }
 
