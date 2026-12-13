@@ -102,7 +102,7 @@ export async function moreCard(m: Member, v: CircleView, o: Opts): Promise<HTMLE
     v.state === "BACKUP" && IN ? backupsBox(m, v, o) : null,
     v.settings.who === "one" && IN ? chipInBox(m, v, o) : null,
     v.settings.who === "loop" && m.role === "member" && IN && ["OPEN", "DRAWING", "MAKING"].includes(v.state) ? commissionBox(m, v, o) : null,
-    isHost(m, v) && v.settings.miss === "backup" && ["OPEN", "DRAWING", "MAKING", "BACKUP"].includes(v.state) ? onCallBox(m) : null,
+    v.settings.miss === "backup" && ["OPEN", "DRAWING", "MAKING", "BACKUP"].includes(v.state) ? onCallBox(m, v) : null,
     v.state === "OPENED" && m.circleKey ? shelfBox(m, o) : null,
     v.state === "OPENED" ? notesBox(m) : null,
     v.state === "OPENED" && isHost(m, v) && v.settings.miss === "pot" ? potBox(m, o) : null,
@@ -312,24 +312,27 @@ function onCallMaker(x: string, remove: HTMLElement | null = null) {
   return h("div", { class: "li" }, avatar(x, true), h("span", { class: "grow" }, h("a", { href: `#/@${x}` }, `@${x}`), h("br"), said), remove);
 }
 
-const ONCALL = (cid: string) => `handover.oncall.${cid}`;
-function onCallBox(m: Member) {
-  const list: string[] = JSON.parse(localStorage.getItem(ONCALL(m.cid)) ?? "[]");
-  const save = (l: string[]) => localStorage.setItem(ONCALL(m.cid), JSON.stringify(l));
+function onCallBox(m: Member, v: CircleView) {
+  const host = isHost(m, v);
+  if (!host && !v.onCall.length) return null;
+  const list = [...v.onCall];
+  const paid = v.promiseAmount === "0" ? "This circle has no promise, so it's a kindness." : "They're paid from the missed promise, on delivery.";
   const err = h("p", { class: "err", role: "alert" });
-  const handle = h("input", { class: "in", placeholder: "Their maker name" }) as HTMLInputElement;
   const ul = h("div", null);
-  const draw = () => ul.replaceChildren(...list.map((x) => h("div", { class: "li" }, avatar(x, true), h("span", { class: "grow" }, x),
-    action("Remove", async () => { await m.removeOnCall(x); list.splice(list.indexOf(x), 1); save(list); draw(); }, { class: "plain sm", errEl: err }))));
+  const draw = () => ul.replaceChildren(...list.map((x) => onCallMaker(x, host
+    ? action("Remove", async () => { await m.removeOnCall(x); list.splice(list.indexOf(x), 1); draw(); }, { class: "plain sm", errEl: err }) : null)));
   draw();
+  if (!host) return fold("ring", `Backup makers on call (${list.length})`,
+    p(`If a piece is missing, these makers can step in. ${paid} They see the card of whoever is left waiting, never a name.`), ul);
+  const handle = h("input", { class: "in", placeholder: "Their maker name" }) as HTMLInputElement;
   return fold("ring", "Backup makers on call",
-    p("If a piece is missing, makers you trust can step in too. They're paid from the missed promise, on delivery."),
+    p(`If a piece is missing, makers you trust can step in too. ${paid} Everyone in the circle sees who they are.`),
     ul,
     h("div", { class: "row" }, field("Maker", handle), action("Add", async () => {
       const x = toHandle(handle.value);
       await m.addOnCall(x);
       if (!list.includes(x)) list.push(x);
-      save(list); draw(); handle.value = ""; toast(`${x} is on call.`);
+      draw(); handle.value = ""; toast(`${x} is on call.`);
     }, { class: "alt sm", errEl: err })),
     err);
 }
