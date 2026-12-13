@@ -1,12 +1,13 @@
 // Below the ring: who's in and how the circle is set up, how the secret is kept, and the extras
 // (promise, chip in, commission, backups, makers on call, shelf, notes, pot, run again, letters,
 // birthdays, leave or cancel).
-import { Buyer, type CircleView, type HatCheck, KEYS, type Member } from "../../../../packages/client/src/index.ts";
-import { adopt, honoreeOf, inCircle, isHost, LABELS, me, myMaker, pieceWord } from "../circles.ts";
-import { action, avatar, ckb, dayTime, field, h, icon, message, parseCkb, plural, short, toast } from "../dom.ts";
-import { unpack } from "../envelope.ts";
+import { Buyer, type CircleView, type HatCheck, KEYS, type Member, type ShelfItem, verifiedReviews } from "../../../../packages/client/src/index.ts";
+import { adopt, honoreeOf, inCircle, isHost, LABELS, me, myMaker, pieceWord, promiseLater, roundsOf } from "../circles.ts";
+import { action, avatar, ckb, dayTime, field, h, icon, message, parseCkb, plural, short, stars, toast } from "../dom.ts";
+import { titleOf, unpack } from "../envelope.ts";
 import { api, now, payer, store, toHandle } from "../env.ts";
-import { pieceBody, sealForm } from "./pieces.ts";
+import { payReady } from "./connect.ts";
+import { askMaker, pieceBody, sealForm } from "./pieces.ts";
 import { rememberInvite } from "./start.ts";
 import { rememberBackup } from "./studio.ts";
 
@@ -239,43 +240,76 @@ function seeGift(m: Member, o: Opts) {
     }, { class: "alt", errEl: err }), err, out);
 }
 
+const COMMISSION: Record<string, string> = {
+  AWAITING_PAYMENT: "waiting for your payment to be set aside", DELIVERED: "made and paid for",
+  RELEASED: "not made, so your money came back", ABANDONED: "not paid, so it wasn't asked for",
+};
+
 async function commissionBox(m: Member, v: CircleView, o: Opts) {
   const err = h("p", { class: "err", role: "alert" });
-  const mine = await Promise.all(m.commissions.map(async (id) => ({ id, r: await api.request(id).catch(() => null) })));
-  const list = mine.map(({ id, r }) => h("div", { class: "li" },
-    h("span", { class: "grow" }, r ? `${r.deliverer.handle}: ${r.state === "DELIVERED" || r.state === "RELEASED" ? "made" : r.state === "ABANDONED" ? "not made in time, your payment came back" : "being made"}` : `Request ${id}`),
-    r && (r.state === "DELIVERED" || r.state === "RELEASED") && v.state === "MAKING"
+  const read = () => Promise.all(m.commissions.map(async (id) => ({ id, r: await api.request(id).catch(() => null) })));
+  let mine = await read();
+  const list = h("div", null);
+  const draw = () => list.replaceChildren(...mine.map(({ id, r }) => h("div", { class: "li" },
+    h("span", { class: "grow" }, r ? h("a", { href: `#/r/${id}` }, `${r.deliverer.handle}: ${COMMISSION[r.state] ?? "being made"}`) : `Request ${id}`),
+    r?.state === "DELIVERED" && v.state === "MAKING"
       ? action("Seal it for your person", async () => {
         const opened = await new Buyer(api, store, payer()).open(id);
         const w = unpack(opened.data);
-        await m.seal({ content: w.data, name: w.name, type: w.mime });
+        await m.seal({ content: w.data, name: titleOf(w.name), type: w.mime });
         toast("Sealed."); await o.again();
-      }, { class: "sm", errEl: err }) : null));
+      }, { class: "sm", errEl: err }) : null)));
+  draw();
+  const states = () => mine.map((x) => x.r?.state).join();
+  o.live(async () => {
+    if (!mine.length) return;
+    const was = states();
+    mine = await read();
+    if (states() !== was) draw();
+  });
   if (me(m, v)?.sealed && !mine.length) return null;
   const handle = h("input", { class: "in", placeholder: "Their maker name" }) as HTMLInputElement;
   const offers = h("div", { style: "display:grid;gap:10px" });
-  const text = h("textarea", { class: "in", style: "min-height:90px", placeholder: "What to make. Paste the card in if there is one." }) as HTMLTextAreaElement;
+  const text = h("textarea", { class: "in", style: "min-height:90px", placeholder: "Paste the request card in if there is one" }) as HTMLTextAreaElement;
   let picked: number | null = null;
+  const ask = h("div", { hidden: true, style: "display:grid;gap:12px" }, offers, field("What to make", text),
+    action("Ask and pay on delivery", async () => {
+      if (picked == null) throw new Error("Pick one of their offers.");
+      if (!text.value.trim()) throw new Error("Say what to make.");
+      await m.commission({ handle: toHandle(handle.value), offerId: picked, text: text.value.trim() });
+      toast("Asked. You're only charged when it's delivered."); await o.again();
+    }, { errEl: err }));
   return fold("brush", `Ask a maker to make your ${pieceWord(v)}`,
     p("Paid on delivery. The maker reads what you write here, but never learns the circle or who it's for. It must be due at least 12 hours before sealing closes."),
-    ...list,
-    me(m, v)?.sealed ? null : h("details", null, h("summary", { class: "btn plain sm" }, "Find a maker"),
-      h("div", { style: "display:grid;gap:12px;margin-top:12px" },
-        h("div", { class: "row" }, field("Maker", handle), action("Find their offers", async () => {
-          const prof = await api.profile(toHandle(handle.value));
-          const solo = prof.offers.filter((x) => !x.pooled);
-          if (!solo.length) throw new Error(`${prof.handle} has no offer for one person.`);
-          offers.replaceChildren(...solo.map((x) => h("label", { class: "row" },
-            h("input", { type: "radio", name: "cm", onchange: () => { picked = x.id; } }),
-            h("span", null, h("b", null, x.title), ` · ${ckb(x.price)}, within ${Math.round(x.delivery_window / 3600)} h`))));
-        }, { class: "alt sm", errEl: err })),
-        offers, text, err,
-        action("Ask and pay on delivery", async () => {
-          if (picked == null) throw new Error("Pick one of their offers.");
-          if (!text.value.trim()) throw new Error("Say what to make.");
-          await m.commission({ handle: toHandle(handle.value), offerId: picked, text: text.value.trim() });
-          toast("Asked. You're only charged when it's delivered."); await o.again();
-        }, { errEl: err }))));
+    mine.length ? list : null,
+    ...(me(m, v)?.sealed ? [] : [
+      h("div", { class: "row" }, field("Maker", handle), action("See their offers", async () => {
+        const prof = await api.profile(toHandle(handle.value));
+        const solo = prof.offers.filter((x) => !x.pooled);
+        picked = null;
+        ask.hidden = !solo.length;
+        offers.replaceChildren(...solo.map((x) => h("label", { class: "pick" },
+          h("input", { type: "radio", name: "cm", onchange: () => { picked = x.id; } }),
+          h("span", null, h("b", null, x.title), h("br"), h("span", { class: "small muted" }, `${ckb(x.price)}, within ${plural(Math.round(x.delivery_window / 3600), "hour")}`)))));
+        if (!solo.length) throw new Error(`${prof.handle} has no offer for one person.`);
+        (offers.querySelector("input") as HTMLInputElement).click();
+      }, { class: "alt sm", errEl: err })),
+      ask]),
+    err);
+}
+
+/** Each on-call maker's reviews, checked on this device once per visit. */
+const ratings = new Map<string, ReturnType<typeof verifiedReviews>>();
+function onCallMaker(x: string, remove: HTMLElement | null = null) {
+  const said = h("span", { class: "small muted" }, "Checking their reviews…");
+  let r = ratings.get(x);
+  if (!r) { r = verifiedReviews(api, x); ratings.set(x, r); r.catch(() => ratings.delete(x)); }
+  r.then((v) => {
+    said.replaceChildren(v.verifiedCount
+      ? h("span", null, h("span", { class: "stars", "aria-hidden": "true" }, stars(Math.round(v.verifiedAverage!))), ` ${v.verifiedAverage} from ${plural(v.verifiedCount, "checked review")}`)
+      : "No reviews yet");
+  }, () => { said.textContent = "Can't check their reviews right now"; });
+  return h("div", { class: "li" }, avatar(x, true), h("span", { class: "grow" }, h("a", { href: `#/@${x}` }, `@${x}`), h("br"), said), remove);
 }
 
 const ONCALL = (cid: string) => `handover.oncall.${cid}`;
