@@ -1,19 +1,26 @@
 // Money: what's ready to use, what's set aside in promises (and when each comes back), and your
 // history, with your record of pieces made on time.
 import { summarizeRecord } from "../../../../packages/client/src/index.ts";
+import { newSecret32 } from "../../../../packages/crypto/src/circles.ts";
+import { toHex } from "../../../../packages/crypto/src/handover.ts";
 import { lastView, memberFor, myCids, myRecord, onChange } from "../circles.ts";
-import { ckb, ckbShort, day, h, icon, plural } from "../dom.ts";
-import { api, isLocal, node, wallet } from "../env.ts";
+import { action, ckb, ckbShort, copyButton, day, dialog, field, h, icon, parseCkb, plural, toast } from "../dom.ts";
+import type { FiberClient } from "../../../../packages/fiber-rpc/src/index.ts";
+import { api, CURRENCY, isLocal, payNode } from "../env.ts";
+import { connection } from "../wallet.ts";
+import { connectButton, walletCard } from "./connect.ts";
 import type { Page } from "../main.ts";
+import { stamp } from "../share.ts";
+import { shareProof } from "./proof.ts";
 
 const SET_ASIDE = new Set(["AWAITING_PAYMENT", "HELD", "KEEPING", "RETURNING"]);
 
 export const money: Page = async (_, ctx) => {
   ctx.cleanup(onChange(() => ctx.refresh()));
-  const w = wallet();
+  const n = connection() ? null : payNode(); // a connected wallet draws its own card
   let ready: bigint | null = null;
-  if (w.payRpc) {
-    try { ready = (await node(w.payRpc).listChannels()).reduce((n, c) => n + c.localBalance, 0n); } catch { ready = null; }
+  if (n) {
+    try { ready = (await n.listChannels()).reduce((x, c) => x + (c.state === "ChannelReady" ? c.canSend : 0n), 0n); } catch { ready = null; }
   }
 
   const rows = (await Promise.all((await myCids()).map(async (cid) => {
@@ -47,12 +54,11 @@ export const money: Page = async (_, ctx) => {
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "Money"),
       h("p", null, "Promises come back by themselves. We never hold your money: it's set aside where it is, and moves only when a circle says so."))),
     h("div", { class: "mgrid" },
-      h("div", { class: "card pad", style: "display:grid;gap:10px" },
+      n == null ? walletCard(ctx) : h("div", { class: "card pad", style: "display:grid;gap:10px" },
         h("p", { class: "lb", style: "margin:0" }, "Ready to use"),
         h("div", { class: "big", title: ready == null ? null : ckb(ready) }, ready == null ? "—" : ckbShort(ready), h("small", null, "CKB")),
-        h("p", { class: "small muted", style: "margin:0" }, ready == null
-          ? h("span", null, "Can't read your balance. ", h("a", { href: "#/settings" }, "Check Settings"), ".")
-          : isLocal ? "Test money in the wallet on this computer." : "In your connected wallet.")),
+        h("p", { class: "small muted", style: "margin:0" }, ready == null ? "Can't read this computer's test balance." : "Shared test money on this computer, until you connect a wallet."),
+        h("div", { class: "row" }, connectButton(), ready == null ? null : h("button", { class: "btn alt sm", type: "button", onclick: () => askForMoney(n, ctx.refresh) }, icon("plus"), "Add money"))),
       h("div", { class: "card pad", style: "display:grid;gap:10px" },
         h("p", { class: "lb", style: "margin:0" }, "Set aside in promises"),
         h("div", { class: "big" }, ckbShort(total), h("small", null, "CKB")),
@@ -67,3 +73,43 @@ export const money: Page = async (_, ctx) => {
     past.length ? h("div", { class: "card pad" }, h("ul", { class: "list" }, past.map(line))) : h("div", { class: "card pad" }, h("p", { class: "muted" }, "Nothing yet. When a promise comes back, it shows up here.")),
   ];
 };
+
+const REQUEST_SEC = 3600, CHECK_MS = 2000;
+
+/** Money in from any other wallet: a code to pay, watched until it arrives. */
+export function askForMoney(w: FiberClient, refresh: () => void) {
+  let timer = 0;
+  const amount = h("input", { class: "in", inputmode: "decimal", placeholder: "e.g. 50" }) as HTMLInputElement;
+  const err = h("p", { class: "err", role: "alert" });
+  const body = h("div", { class: "stack" });
+  const close = dialog("Add money", () => [body]);
+  const stop = () => { clearInterval(timer); close(); };
+  body.replaceChildren(
+    h("p", { class: "muted" }, "Pick an amount and you'll get a code. Pay it from the wallet or exchange your money is in now."),
+    field("Amount in CKB", amount), err,
+    h("div", { class: "row" },
+      action("Get the code", async () => {
+        const n = parseCkb(amount.value);
+        if (n <= 0n) throw new Error("Enter an amount in CKB.");
+        // What can come in over one connection: more than this would just fail for whoever pays it.
+        const room = (await w.listChannels()).reduce((m, c) => (c.state === "ChannelReady" && c.canReceive > m ? c.canReceive : m), 0n);
+        if (n > room) throw new Error(room > 0n ? `Up to ${ckb(room)} can come in at once right now.` : "Nothing can come in this way yet. It can once you've paid something from here.");
+        const made = await w.newInvoice({ amount: n, currency: CURRENCY, preimage: toHex(newSecret32()), expirySec: REQUEST_SEC, description: "Add money" });
+        const said = h("p", { class: "note", role: "status" }, icon("clock"), h("span", null, "Waiting for it to be paid. The code works for an hour."));
+        body.replaceChildren(
+          h("p", null, "Pay this code to add ", h("b", null, ckb(n)), "."),
+          h("div", { style: "width:min(100%,260px);justify-self:center" }, stamp(made.address, `Code to pay ${ckb(n)}`)),
+          h("textarea", { class: "in mono small", readOnly: true, rows: 4, "aria-label": "Code to pay", onclick: (e: Event) => (e.target as HTMLTextAreaElement).select() }, made.address),
+          isLocal ? h("p", { class: "small muted" }, "Test version: only test money from the Fiber testnet can pay it.") : h("span", null),
+          said,
+          h("div", { class: "row" }, copyButton(made.address, "Copy the code"), h("button", { class: "btn plain slim", type: "button", onclick: stop }, "Close")));
+        timer = window.setInterval(async () => {
+          if (!body.isConnected) return clearInterval(timer);
+          const i = await w.getInvoice(made.invoice.paymentHash).catch(() => null);
+          if (i?.status === "Paid") { stop(); toast(`${ckb(n)} added.`); refresh(); }
+          else if (i?.status === "Expired" || i?.status === "Cancelled") { clearInterval(timer); said.replaceChildren(icon("clock"), h("span", null, "This code has run out. Close this and get a new one.")); }
+        }, CHECK_MS);
+      }, { errEl: err }),
+      h("button", { class: "btn plain", type: "button", onclick: stop }, "Cancel")));
+  amount.focus();
+}
