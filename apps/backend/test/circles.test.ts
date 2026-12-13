@@ -761,7 +761,6 @@ test("promise link: a member whose link lapsed gets a new one before sign-ups cl
   const host = await person("host"), ana = await person("ana");
   const c = await makeCircle(host);
   await join(c.cid, ana);
-  await assert.rejects(svc.renewPromise(c.cid, await signed(ana, c.cid, "promise", {})), /still live/);
   fiber.expire(ana.paymentHash!);
   await drain();
   assert.equal(promiseOf(ana).state, "ABANDONED");
@@ -771,6 +770,20 @@ test("promise link: a member whose link lapsed gets a new one before sign-ups cl
   await drain();
   assert.equal(svc.member(ana.id!).state, "IN");
   await assert.rejects(svc.renewPromise(c.cid, await signed(ana, c.cid, "promise", {})), /already in/);
+});
+
+test("promise link: an unpaid link is cancelled for a new one at once, but not once a payment is on it", async () => {
+  const host = await person("host"), ana = await person("ana");
+  const c = await makeCircle(host);
+  await join(c.cid, ana);
+  const r = await svc.renewPromise(c.cid, await signed(ana, c.cid, "promise", {}));
+  assert.notEqual(r.paymentHash, ana.paymentHash);
+  assert.equal((await fiber.getInvoice(ana.paymentHash! as `0x${string}`))?.status, "Cancelled");
+  fiber.buyerPays(r.paymentHash!);
+  await assert.rejects(svc.renewPromise(c.cid, await signed(ana, c.cid, "promise", {})), /on its way/);
+  assert.equal((await fiber.getInvoice(r.paymentHash! as `0x${string}`))?.status, "Received");
+  await drain();
+  assert.equal(svc.member(ana.id!).state, "IN");
 });
 
 test("miss rule none is only for circles with no promise", async () => {

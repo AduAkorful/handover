@@ -780,15 +780,29 @@ export class CircleService {
 
   // ---------- a new promise link ----------
 
-  /** A member whose promise link lapsed (or whose payment came back) before sign-ups close gets a new one. */
+  /**
+   * A member whose promise link lapsed, or whose payment failed or came back, before sign-ups close
+   * gets a new one. A link nobody has paid is cancelled first, so a late payment on it bounces back.
+   */
   async renewPromise(cid: string, s: Signed) {
     const c = this.circle(cid);
     const m = await this.signer(c, s, "promise");
     const now = this.now();
     if (c.state !== "OPEN" || now >= c.join_by) throw new UserError("sign-ups for this circle have closed", 409);
     if (m.state !== "PENDING") throw new UserError("you're already in", 409);
-    const last = this.latestPromise(m.id);
-    if (last && !["ABANDONED", "RETURNED"].includes(last.state)) throw new UserError("your promise link is still live", 409);
+    let last = this.latestPromise(m.id);
+    if (last?.state === "AWAITING_PAYMENT") {
+      if ((await this.fiber.getInvoice(last.payment_hash))?.status !== "Received") {
+        // A failed cancel is caught by the check below: the link may have been cancelled or paid just now.
+        await this.fiber.cancelInvoice(last.payment_hash).catch(() => {});
+        const status = (await this.fiber.getInvoice(last.payment_hash))?.status ?? null;
+        last = this.latestPromise(m.id)!;
+        if (last.state === "AWAITING_PAYMENT" && (status === "Cancelled" || status === "Expired" || status === null))
+          movePromise(this.db, last.id, "AWAITING_PAYMENT", "ABANDONED", "api", { renewed: true });
+        last = this.latestPromise(m.id)!;
+      }
+    }
+    if (last && !["ABANDONED", "RETURNED"].includes(last.state)) throw new UserError("your payment is on its way; give it a moment", 409);
     return this.promiseFor(c.id, m.id, shareOf(BigInt(c.promise_amount), m.share_bps), c.seal_by, now);
   }
 
