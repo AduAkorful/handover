@@ -727,7 +727,9 @@ test("on call: the host lists a maker, who sees the notice (never the members) a
   await svc.addOnCall(made.cid, await signed(host, made.cid, "on-call", { handle: "on_call", sealedKey }));
   assert.equal(svc.onCallFor(m.id).length, 1);
   assert.equal(svc.onCallFor(m.id)[0].sealedKey, sealedKey);
-  assert.ok(!JSON.stringify(svc.onCallFor(m.id)).includes(ps[1].handle));
+  assert.deepEqual(svc.view(made.cid).onCall, ["on_call"]);
+  // Without the sealed key: it's random, so a short handle turns up in its base64 now and then.
+  assert.ok(!JSON.stringify(svc.onCallFor(m.id).map(({ sealedKey: _, ...c }) => c)).includes(ps[1].handle));
 
   await advance(DAY);
   const { final } = await runDraw(made.cid, ps);
@@ -743,6 +745,7 @@ test("on call: the host lists a maker, who sees the notice (never the members) a
 
   await svc.removeOnCall(made.cid, await signed(host, made.cid, "on-call-remove", { handle: "on_call" }));
   assert.equal(svc.onCallFor(m.id).length, 0);
+  assert.deepEqual(svc.view(made.cid).onCall, []);
 });
 
 test("showed up: the hub signs a statement for a member who sealed in time, and nobody else", async () => {

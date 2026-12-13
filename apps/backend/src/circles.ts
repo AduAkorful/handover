@@ -616,6 +616,7 @@ export class CircleService {
       // Letters have no draw to lock: writers seal against ρ from here (loops check it against the record).
       openingPublic: c.opening_public,
       chipIn: this.chipInView(c),
+      onCall: (this.db.prepare("select d.handle from on_call o join deliverers d on d.id = o.deliverer_id where o.circle_id = ? order by d.handle").all(c.id) as { handle: string }[]).map((r) => r.handle),
       hidden: hideWriters ? {
         writers: live.filter((m) => m.role === "member" && m.state === "IN").length,
         sealed: live.filter((m) => m.role === "member" && sealed.has(m.id)).length,

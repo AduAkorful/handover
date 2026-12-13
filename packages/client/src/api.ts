@@ -197,6 +197,8 @@ export interface CircleView {
   withRecord: number;
   /** The host linked a next round. */
   runsAgain: boolean;
+  /** Handles of the makers the host put on call for missed pieces (§4.9.5). */
+  onCall: string[];
   /** The circle's chip in, if the host turned it on: its hidden pool and maker. */
   chipIn: null | { requestId: number; maker: string; state: RequestState };
   promise: null | { amount: string; state: string; invoice: string | null; invoiceExpiresAt: number | null; holdExpiresAt: number | null; reason: string | null };
