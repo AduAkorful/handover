@@ -1,0 +1,26 @@
+# The hub on Render: one paid service with a disk, running the backend and its Fiber node together
+# (infra/render). How to set it up: infra/render/README.md
+services:
+  - type: web
+    name: handover-hub
+    runtime: node
+    plan: 0.5c-512mb
+    numInstances: 1 # two nodes with one set of records could lose money; a disk allows only one anyway
+    buildCommand: infra/render/build.sh
+    startCommand: exec infra/render/start.sh
+    healthCheckPath: /health
+    autoDeployTrigger: "off" # each deploy closes the hub for a minute or so: pick the moment
+    maxShutdownDelaySeconds: 60
+    disk:
+      name: data
+      mountPath: /data
+      sizeGB: 5
+    envVars:
+      - key: NODE_VERSION
+        value: 22.23.1
+      - key: FIBER_SECRET_KEY_PASSWORD
+        generateValue: true # never change it: the node's key can't be read without it
+      - key: HAT
+        value: ckb-testnet
+      - key: SITE
+        sync: false # the app's address on Vercel, like https://handover.vercel.app/
