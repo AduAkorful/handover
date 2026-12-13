@@ -183,7 +183,9 @@ main { max-width: 1240px; margin: 0 auto; padding: 8px max(16px, 4vw) 120px; dis
 .note { font-size: 14px; color: var(--muted); display: flex; gap: 8px; align-items: flex-start; }
 .note svg { margin-top: 1px; }
 .note:empty, .err:empty { display: none; }
-.warn { background: var(--gold-bg); color: var(--ink); border-radius: 12px; padding: 10px 12px; }
+.warn { background: var(--card2); border: 1px solid var(--inb); color: var(--ink); border-radius: 12px; padding: 10px 12px; }
+.warn:has(> svg) { display: flex; gap: 10px; align-items: flex-start; }
+.warn > svg { margin-top: 2px; color: var(--wine); }
 .err { color: var(--seal-text); font-weight: 600; font-size: 14px; }
 .ok { color: var(--ok); }
 .empty { padding: 28px; text-align: center; color: var(--muted); display: grid; gap: 12px; justify-items: center; }
