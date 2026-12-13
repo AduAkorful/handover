@@ -17,7 +17,7 @@ import { Service } from "../../../apps/backend/src/service.ts";
 import { DEFAULT_CONFIG } from "../../../apps/backend/src/types.ts";
 import { FakeFiber } from "../../../apps/backend/test/fake-fiber.ts";
 import { generateEd25519, type Hex } from "../../crypto/src/handover.ts";
-import { createApi, Deliverer, fiberNodeInvoicer, Member, MemoryStore, type Payer, VerificationError } from "../src/index.ts";
+import { Buyer, createApi, Deliverer, fiberNodeInvoicer, Member, MemoryStore, type Payer, VerificationError } from "../src/index.ts";
 
 const HOUR = 3600_000, DAY = 24 * HOUR;
 const PROMISE = 5_0000_0000n;
@@ -114,11 +114,11 @@ test("a creative exchange of 4 with one miss: draw, cards, pieces, a backup paid
   await hub();
   assert.equal((await host.view()).members.filter((m) => m.state === "IN").length, 4);
 
-  // The draw runs on the devices alone; the hub only passes lists around.
+  // Sign-ups close and the draw is already done, with no device open.
   await advance(DAY);
-  await settle(ms);
-  const v = await host.view();
-  assert.equal(v.state, "MAKING");
+  assert.equal((await host.view()).state, "MAKING");
+  assert.equal((await api.circles.lock(host.cid)).finalList, null);
+  await ms[2].setCard("a short comic, no capes");
   for (const m of ms) {
     const hat = await m.checkHat();
     assert.ok(hat.recordMatches && hat.finalListMatches && hat.mySeatOnce);
@@ -129,7 +129,7 @@ test("a creative exchange of 4 with one miss: draw, cards, pieces, a backup paid
 
   // Cards went to givers; each device reads the card of the one person it makes for.
   await settle(ms);
-  const cards = new Map([["host", "a zine about rivers"], ["ama", "anything with birds"], ["kofi", "a short comic"], ["esi", "a poem, please"]]);
+  const cards = new Map([["host", "a zine about rivers"], ["ama", "anything with birds"], ["kofi", "a short comic, no capes"], ["esi", "a poem, please"]]);
   const forWhom = new Map<Member, string>();
   for (const m of ms) {
     const p = await m.myPerson();
@@ -146,16 +146,18 @@ test("a creative exchange of 4 with one miss: draw, cards, pieces, a backup paid
   for (const m of ms) assert.equal((await m.arrived()).length, m === waiter ? 0 : 1);
   assert.equal((await ms.find((m) => m !== waiter)!.arrived())[0].hint?.kind, "text");
 
-  // Sealing closes: the waiting device asks for a backup with no name on it. If the hub is still
-  // settling the missed promise, the device is told to ask again, and does on its next step.
+  // Sealing closes: whoever opens the app next puts the notice up, with no name on it, and the person
+  // waiting claims it when they're back. While the missed promise is still being kept, it waits.
   await advance(3 * DAY);
   const kept = circles.db.prepare("select id from promises where state = 'KEPT'").get() as { id: number };
   circles.db.prepare("update promises set state = 'KEEPING' where id = ?").run(kept.id);
-  assert.ok(!(await waiter.tick()).includes("waiting"));
-  circles.db.prepare("update promises set state = 'KEPT' where id = ?").run(kept.id);
-  assert.ok((await waiter.tick()).includes("waiting"));
-  await settle(ms);
   const giver = ms.find((m) => m !== misser && m !== waiter)!;
+  assert.deepEqual(await giver.tick(), []);
+  circles.db.prepare("update promises set state = 'KEPT' where id = ?").run(kept.id);
+  assert.deepEqual(await giver.tick(), ["gaps"]);
+  assert.equal((await giver.backupCards()).length, 1);
+  assert.deepEqual(await waiter.tick(), ["waiting"]);
+  assert.deepEqual(await waiter.backupCards(), []);
   const [notice] = await giver.backupCards();
   assert.equal(notice.card, cards.get(waiter.handle));
   assert.equal(notice.amount, PROMISE.toString());
@@ -195,6 +197,9 @@ test("a creative exchange of 4 with one miss: draw, cards, pieces, a backup paid
   // A thank-you for the backup goes to its maker's inbox, not to the circle's notes.
   const [backup] = await waiter.open();
   await waiter.thank(backup, "Rivers! Thank you.");
+  // Reviewing signs with the seat's own key, and the receipt checks out like any other.
+  const buyer = new Buyer(createApi(base), waiter.store, wallet());
+  assert.equal((await buyer.review(taken.requestId, { rating: 5, text: "rivers", showPreview: false })).review?.rating, 5);
   assert.deepEqual(await maker.thanks(taken.requestId), ["Rivers! Thank you."]);
   assert.deepEqual((await createApi(base).circles.notes(waiter.cid)).notes, []);
 });
@@ -315,7 +320,7 @@ test("chip in: it closes before sealing when the maker needs the time", async ()
   assert.ok(ci.fundingDeadline < v.sealBy);
 });
 
-test("a device refuses a draw where the hub swapped the shufflers", async () => {
+test("older draw: a device refuses one where the hub swapped the shufflers", async () => {
   const api = createApi(base);
   const { member: host, code, circleKey } = await Member.create(api, new MemoryStore(), wallet(), {
     name: "Gift draw", template: "gifts", settings: LOOP, promiseShannons: PROMISE,
@@ -324,11 +329,102 @@ test("a device refuses a draw where the hub swapped the shufflers", async () => 
   const ms = [host];
   for (const handle of ["ama", "kofi"]) ms.push(await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle }, opts()));
   await hub();
+  olderDraw(ms);
   await advance(DAY);
   const c = circles.circle((await host.view()).cid);
   const ids = JSON.parse(c.shufflers!) as number[];
   circles.db.prepare("update circles set shufflers = ? where id = ?").run(JSON.stringify([...ids].reverse()), c.id);
   await assert.rejects(ms[1].tick(), (e) => e instanceof VerificationError && /other shufflers/.test(e.message));
+});
+
+/** Puts a circle and its devices back on the older draw, as circles made before this one still are. */
+function olderDraw(ms: Member[]) {
+  const { id } = circles.circle(ms[0].cid);
+  circles.db.exec(`delete from draw_steps where circle_id = ${id}; delete from draws where circle_id = ${id}; delete from cards where circle_id = ${id}`);
+  for (const m of ms) Object.assign((m as any).s, { entered: undefined, draws: {} });
+}
+
+test("older draw: a circle that began with it still runs to the end, backup notice included", async () => {
+  const ms = await loopCircle("host", ["ama", "kofi"]);
+  olderDraw(ms);
+  assert.equal((await ms[0].view()).draw, "turns");
+  await advance(DAY);
+  await settle(ms);
+  await settle(ms);
+  assert.equal((await ms[0].view()).state, "MAKING");
+  const reads = await Promise.all(ms.map(async (m) => (await m.myPerson()).card));
+  assert.deepEqual([...reads].sort(), ["ama's card", "host's card", "kofi's card"]);
+  for (const m of ms.slice(1)) await m.seal({ content: te.encode("x") });
+  await advance(3 * DAY);
+  await settle(ms);
+  const [notice] = (await Promise.all(ms.map((m) => m.backupCards()))).find((l) => l.length)!;
+  assert.equal(notice.card, reads[0]);
+});
+
+// ---------- a hub that lies about the draw ----------
+
+/** One device's view of the hub, with some answers changed on the way. */
+function lying(m: Member, change: Partial<ReturnType<typeof createApi>["circles"]>) {
+  Object.assign((m as any).api, { circles: { ...m.api.circles, ...change } });
+}
+const refuses = (p: Promise<unknown>, re: RegExp) => assert.rejects(p, (e) => e instanceof VerificationError && re.test(e.message));
+
+test("a device refuses a draw that leaves it out, hides who was left out, or isn't the one in the record", async () => {
+  const ms = await loopCircle("host", ["ama", "kofi", "esi"]);
+  await advance(DAY);
+  const [host, ama, kofi, esi] = ms, real = createApi(base).circles, cid = host.cid;
+  const hat = await real.hat(cid), at = hat.steps.findIndex((s) => s.member === ama.memberId);
+  lying(ama, { hat: async () => ({ ...hat, dropped: [{ at, share: hat.shares![0] }] }) });
+  await refuses(ama.tick(), /left you out/);
+  lying(kofi, { hat: async () => ({ ...hat, dropped: [{ at, share: hat.shares![0] }] }) });
+  await refuses(kofi.tick(), /ama is in the circle but not in the draw/);
+  lying(kofi, { hat: async () => ({ ...hat, steps: hat.steps.slice(0, -1) }) });
+  await refuses(kofi.tick(), /last list isn't/);
+  lying(kofi, { hat: async () => ({ ...hat, shares: [hat.shares![1], hat.shares![0], ...hat.shares!.slice(2)] }) });
+  await refuses(kofi.tick(), /took its lock off wrongly/);
+  lying(kofi, { hat: async () => ({ ...hat, record: `0x${"12".repeat(32)}` }) });
+  await refuses(kofi.tick(), /isn't the one in its record/);
+  lying(kofi, { hat: real.hat, hatAudit: async () => { const a = await real.hatAudit(cid); a.steps[1].proof = a.steps[2].proof; return a; } });
+  await refuses(kofi.tick(), /changed the list/);
+  // Nothing was given away while it lied, and an honest answer still works.
+  assert.equal((await real.hat(cid)).seats, null);
+  assert.deepEqual(await esi.tick(), ["seat"]);
+  // Once checked, the draw can't be changed on this device.
+  lying(esi, { lock: async () => ({ ...(await real.lock(cid)), record: `0x${"12".repeat(32)}` }) });
+  await refuses(esi.checkHat(), /isn't the one you checked/);
+});
+
+test("a device won't help the hub find a seat by saying someone missed who didn't", async () => {
+  const ms = await loopCircle("host", ["ama", "kofi"]);
+  await advance(DAY);
+  await settle(ms);
+  for (const m of ms.slice(0, 2)) await m.seal({ content: te.encode("x") });
+  await advance(3 * DAY);
+  const [host, ama, kofi] = ms, real = createApi(base).circles, hat = await real.hat(host.cid);
+  const posted: unknown[] = [];
+  const missed = async (_: string, b: unknown) => { posted.push(b); return { ok: true as const }; };
+  lying(host, { missed, hat: async () => ({ ...hat, missed: [{ ...hat.missed[0], member: ama.memberId }] }) });
+  await refuses(host.tick(), /someone missed who didn't/);
+  // The right name with someone else's locked seat behind it.
+  const swapped = hat.steps.map((s) => (s.member === kofi.memberId ? { ...s, entry: hat.steps.find((x) => x.member === ama.memberId)!.entry } : s));
+  lying(host, { missed, hat: async () => ({ ...hat, steps: swapped, missed: [{ ...hat.missed[0], share: hat.shares![0] }] }) });
+  await refuses(host.tick(), /took its lock off wrongly/);
+  assert.equal(posted.length, 0);
+});
+
+test("joining: the link has to be this circle's, and two people joining at once both get in", async () => {
+  const { member: host, code, circleKey } = await Member.create(createApi(base), new MemoryStore(), wallet(), {
+    name: "Rush", template: "exchange", settings: LOOP, promiseShannons: 0n,
+    joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 4 * DAY, handle: "host",
+  }, opts());
+  const go = (handle: string, key: Hex | null) => Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey: key, handle }, opts());
+  await assert.rejects(go("ama", null), /missing its last part/);
+  await refuses(go("ama", `0x${"07".repeat(32)}`), /isn't for this circle/);
+  const ms = [host, ...(await Promise.all(["ama", "kofi", "esi", "yaw"].map((h) => go(h, circleKey))))];
+  assert.equal((await host.view()).members.length, 5);
+  await advance(DAY);
+  await settle(ms);
+  assert.equal(new Set(await Promise.all(ms.map(async (m) => (await m.myPerson()).recipient))).size, 5);
 });
 
 // ---------- chip in (§4.9.3) ----------
