@@ -14,7 +14,7 @@ const HOUR = 3600_000, DAY = 24 * HOUR;
 /** A promise is held from joining until sealing closes, plus margins: about 9 days at most. */
 const PROMISE_SPAN = 9 * DAY;
 /** §4.10.6: the default number of pieces made on time that counts as a record. */
-const RECORD_PIECES = 3;
+const RECORD_PIECES = 3, RECORD_MIN = 2, RECORD_MAX = 50;
 
 export const start: Page = async ([tpl], ctx) => {
   if (!tpl) return picker();
@@ -55,7 +55,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
   const d = {
     name: "", honoree: "", prompt: "", card: "", you: myName(),
     ...structuredClone(t.settings),
-    promise: String(t.promise), custom: "", recordShare: "off" as "off" | "half" | "none",
+    promise: String(t.promise), custom: "", recordShare: "off" as "off" | "half" | "none", recordMin: String(RECORD_PIECES),
     joinBy: at(1, 20), sealBy: at(t.settings.who === "loop" ? 4 : 3, 18), opensAt: at(t.settings.who === "loop" ? 5 : 3, 20),
   };
   const err = h("p", { class: "err", role: "alert" });
@@ -88,7 +88,8 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
     s.push(["brush", d.ask === "card" ? "Makers work from the request card of the person they drew." : "Everyone works from your prompt."]);
     let p = 0n;
     try { p = promiseShannons(); } catch { /* shown as an error on create */ }
-    if (p > 0n) s.push(["coin", `${ckb(p)} each as a promise. It comes back by itself when sealing closes, if theirs is sealed.${d.recordShare !== "off" ? ` People who've made ${RECORD_PIECES} or more pieces on time put down ${d.recordShare === "half" ? "half" : "nothing"}.` : ""} ${{ backup: "If someone misses, it pays a backup maker, so their person still gets something.", pot: "If someone misses, it goes to the group pot.", none: "" }[d.miss]}`]);
+    if (p > 0n) s.push(["coin", `${ckb(p)} each as a promise. It comes back by itself when sealing closes, if theirs is sealed.${d.recordShare !== "off" ? ` People who've made ${d.recordMin.trim() || "?"} or more pieces on time put down ${d.recordShare === "half" ? "half" : "nothing"}.` : ""} ${{ backup: "If someone misses, it pays a backup maker, so their person still gets something.", pot: "If someone misses, it goes to the group pot.", none: "" }[d.miss]}`]);
+    else if (d.miss === "backup") s.push(["gift", "If someone misses, anyone in the circle can step in and make one, as a kindness."]);
     s.push(["lock", d.names === "never" ? "Names are never shown." : "Names are shown when it opens."]);
     const when = (l: string, ms: number) => h("li", null, h("b", null, l), h("span", null, Number.isNaN(ms) ? "Pick a date" : dayTime(ms)));
     sum.replaceChildren(
@@ -112,6 +113,8 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
     try { p = promiseShannons(); } catch (e) { return message(e); }
     if (p > 0n && d.miss === "none") return "With a promise, choose what happens to it if someone misses.";
     if (p > 0n && d.sealBy - t0 > PROMISE_SPAN) return "A promise can be held for about 9 days, so with one, sealing must close within 9 days from now.";
+    const min = Number(d.recordMin);
+    if (p > 0n && d.recordShare !== "off" && !(Number.isInteger(min) && min >= RECORD_MIN && min <= RECORD_MAX)) return `Under People with a record, pick a number of pieces from ${RECORD_MIN} to ${RECORD_MAX}.`;
     return null;
   }
 
@@ -158,8 +161,12 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
           noPromise ? h("p", { class: "small muted" }, "Add a promise to choose a backup maker or a group pot.") : null),
         noPromise ? null : h("div", { class: "srow" }, h("h3", null, "People with a record"),
           choices("People with a record", [
-            { v: "off", l: "Same for everyone" }, { v: "half", l: `Half for ${RECORD_PIECES}+ on time` }, { v: "none", l: `Nothing for ${RECORD_PIECES}+ on time` },
-          ], d.recordShare, (v) => { d.recordShare = v; refresh(); }),
+            { v: "off", l: "Same for everyone" }, { v: "half", l: "They put down half" }, { v: "none", l: "They put down nothing" },
+          ], d.recordShare, (v) => { d.recordShare = v; paint(); }),
+          d.recordShare === "off" ? null : field("Pieces on time that count as a record", h("input", {
+            class: "in", type: "number", min: String(RECORD_MIN), max: String(RECORD_MAX), value: d.recordMin, style: "max-width:140px",
+            oninput: (e: Event) => { d.recordMin = (e.target as HTMLInputElement).value; refresh(); },
+          }), `From ${RECORD_MIN} to ${RECORD_MAX}. Only circles with a promise and at least 4 people count, and not ones they hosted.`),
           h("p", { class: "small muted" }, "A record is the pieces someone has finished on time in other circles. You only see how many people joined with one.")),
         h("div", { class: "srow" }, h("h3", null, "Names"),
           choices("Names", [{ v: "reveal", l: LABELS.names.reveal }, { v: "never", l: LABELS.names.never }], d.names, (v) => { d.names = v as any; refresh(); })),
@@ -189,7 +196,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
   create.addEventListener("click", async () => {
     const problem = problems();
     if (problem) {
-      if (/misses/.test(problem) && !moreOpen) { moreOpen = true; paint(); }
+      if (/misses|a record/.test(problem) && !moreOpen) { moreOpen = true; paint(); }
       err.textContent = problem;
       return;
     }
@@ -201,7 +208,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
       const settings: CircleSettingsView = {
         who: d.who, ask: d.ask, seal: d.seal, miss: d.miss, names: d.names,
         ...(d.ask === "host" ? { prompt: d.prompt.trim() } : {}),
-        ...(d.recordShare !== "off" && d.promise !== "0" ? { record: { min: RECORD_PIECES, share: d.recordShare } } : {}),
+        ...(d.recordShare !== "off" && d.promise !== "0" ? { record: { min: Number(d.recordMin), share: d.recordShare } } : {}),
       };
       const made = await Member.create(api, store, payer(), {
         name: d.name.trim() || (d.who === "one" ? `Letters for ${toHandle(d.honoree)}` : t.placeholder), template: t.id, settings,
