@@ -173,8 +173,8 @@ async function chipInBox(m: Member, v: CircleView, o: Opts) {
   const err = h("p", { class: "err", role: "alert" });
   if (v.chipIn && m.role === "honoree") {
     // They don't hold the writers' key, so they can't read the note or the maker's name in it.
-    if (["GOAL_MISSED", "ABANDONED"].includes(v.chipIn.state) || v.state === "OPENED") return null;
-    return box("A gift from everyone", p(v.chipIn.state === "DELIVERED" ? "It's made. It opens for you with your letters." : "People are chipping in for something made for you. It opens with your letters."));
+    if (["AWAITING_PAYMENT", "GOAL_MISSED", "RELEASED", "ABANDONED"].includes(v.chipIn.state) || v.state === "OPENED") return null;
+    return box("A gift from everyone", p(["DELIVERING", "DELIVERED"].includes(v.chipIn.state) ? "It's made. It opens for you with your letters." : "People are chipping in for something made for you. It opens with your letters."));
   }
   if (v.chipIn) {
     let ci;
@@ -183,9 +183,9 @@ async function chipInBox(m: Member, v: CircleView, o: Opts) {
     const goal = BigInt(ci.goal), got = BigInt(ci.pledged);
     const pct = goal > 0n ? Number((got * 100n) / goal) : 0;
     const words: Record<string, string> = {
-      COLLECTING: `Open until ${dayTime(ci.fundingDeadline)}.`, FUNDED: `Funded. ${ci.maker} is making it, due ${dayTime(ci.deliveryDeadline)}.`,
-      DELIVERED: `Made and paid for. It opens for ${honoreeOf(v)} with the letters.`,
-      GOAL_MISSED: "It didn't reach its goal. Every pledge came back by itself.", ABANDONED: "It wasn't made in time. Every pledge came back by itself.",
+      AWAITING_PAYMENT: "It isn't open yet.", COLLECTING: `Open until ${dayTime(ci.fundingDeadline)}.`, FUNDED: `Funded. ${ci.maker} is making it, due ${dayTime(ci.deliveryDeadline)}.`,
+      DELIVERING: "It's made, and being paid for now.", DELIVERED: `Made and paid for. It opens for ${honoreeOf(v)} with the letters.`,
+      GOAL_MISSED: "It didn't reach its goal. Every pledge came back by itself.", RELEASED: "It wasn't made. Every pledge came back by itself.", ABANDONED: "It never opened, so nothing was set aside.",
     };
     const amount = h("input", { class: "in", inputmode: "decimal", placeholder: `At least ${ckb(ci.minPledge)}` }) as HTMLInputElement;
     const bar = h("i", { style: `width:${Math.min(100, pct)}%` }), said = p(`${ckb(got)} of ${ckb(goal)} from ${plural(ci.backers, "person")}. ${words[ci.state] ?? ""}`);
@@ -208,27 +208,32 @@ async function chipInBox(m: Member, v: CircleView, o: Opts) {
       err);
   }
   if (!isHost(m, v) || !["OPEN", "DRAWING", "MAKING"].includes(v.state) || v.opensAt - now() > CHIP_IN_SPAN) return null;
-  const handle = h("input", { class: "in", placeholder: "Their maker name, e.g. lumen_studio" }) as HTMLInputElement;
+  const handle = h("input", { class: "in", placeholder: "Their maker name" }) as HTMLInputElement;
   const offers = h("div", { style: "display:grid;gap:10px" });
   const note = h("textarea", { class: "in", style: "min-height:90px", placeholder: `What the maker should make for ${honoreeOf(v)}` }) as HTMLTextAreaElement;
   let picked: number | null = null;
-  return box(`Chip in for a gift for ${honoreeOf(v)}`,
-    p("Pick a maker's group offer. Everyone can chip in; the maker is paid only when the gift is delivered, and it opens with the letters. If it isn't made, every pledge comes back by itself."),
-    h("div", { class: "row" }, field("Maker", handle), action("Find their offers", async () => {
-      const prof = await api.profile(toHandle(handle.value).replace(/^@/, ""));
-      const group = prof.offers.filter((x) => x.pooled);
-      if (!group.length) throw new Error(`${prof.handle} has no offer for a group to chip in on.`);
-      offers.replaceChildren(...group.map((x) => h("label", { class: "row" },
-        h("input", { type: "radio", name: "ci", onchange: () => { picked = x.id; } }),
-        h("span", null, h("b", null, x.title), ` · goal ${ckb(x.goal ?? "0")}, from ${ckb(x.price)} each`))));
-    }, { class: "alt sm", errEl: err })),
+  const start = h("div", { hidden: true, style: "display:grid;gap:12px" },
     offers, field("A note for the maker", note, "Sealed for the maker and the circle. We can't read it."),
-    err,
     action("Start the chip in", async () => {
       if (picked == null) throw new Error("Pick one of their offers.");
+      if (!note.value.trim()) throw new Error("Say what the maker should make.");
       await m.startChipIn({ maker: toHandle(handle.value), offerId: picked, note: note.value.trim() });
       toast("Chip in started."); await o.again();
     }, { errEl: err }));
+  return box(`Chip in for a gift for ${honoreeOf(v)}`,
+    p("Pick a maker's group offer. Everyone can chip in; the maker is paid only when the gift is delivered, and it opens with the letters. If it isn't made, every pledge comes back by itself."),
+    h("div", { class: "row" }, field("Maker", handle), action("See their offers", async () => {
+      const prof = await api.profile(toHandle(handle.value));
+      const group = prof.offers.filter((x) => x.pooled);
+      picked = null;
+      start.hidden = !group.length;
+      offers.replaceChildren(...group.map((x) => h("label", { class: "pick" },
+        h("input", { type: "radio", name: "ci", onchange: () => { picked = x.id; } }),
+        h("span", null, h("b", null, x.title), h("br"), h("span", { class: "small muted" }, `${ckb(x.goal ?? "0")} together, ${ckb(x.price)} or more each`)))));
+      if (!group.length) throw new Error(`${prof.handle} has no offer for a group to chip in on.`);
+      (offers.querySelector("input") as HTMLInputElement).click();
+    }, { class: "alt sm", errEl: err })),
+    start, err);
 }
 
 /** The people who paid for the gift can look at it as soon as it's made. */
@@ -237,7 +242,7 @@ function seeGift(m: Member, o: Opts) {
   return h("div", { class: "stack" },
     action("See what you chipped in for", async () => {
       const g = unpack((await m.chipInGift()).data);
-      out.replaceChildren(h("div", { class: "piece" }, pieceBody({ name: g.name, type: g.mime, content: g.data }, o.clean)));
+      out.replaceChildren(h("div", { class: "piece" }, pieceBody({ name: titleOf(g.name), type: g.mime, content: g.data }, o.clean)));
     }, { class: "alt", errEl: err }), err, out);
 }
 
