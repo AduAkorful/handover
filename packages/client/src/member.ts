@@ -965,11 +965,12 @@ export class Member {
   }) {
     const C = hexBytes(this.needCircleKey());
     const v = await this.view();
-    const { honoree: _, ...same } = v.settings;
+    const { honoree, ...same } = v.settings;
     const settings = p.record ? { ...same, record: p.record } : same;
     const next = await Member.create(this.api, this.store, this.payer, {
       name: p.name ?? v.name, template: v.template, settings, promiseShannons: p.promiseShannons ?? BigInt(v.promiseAmount),
       joinBy: p.joinBy, sealBy: p.sealBy, opensAt: p.opensAt, handle: p.handle, card: p.card, after: this.cid,
+      ...(v.settings.who === "one" && honoree ? { honoree } : {}), // letters run again for the same person
     }, this.opts);
     const notice = await cc.sealForCircle(C, this.cid, NEXT_PURPOSE, cc.pad(te.encode(JSON.stringify({ code: next.code, circleKey: next.circleKey })), cc.NEXT_NOTICE_BYTES));
     await this.api.circles.postNext(this.cid, await this.signed("next", { child: next.member.cid, notice: toBase64(notice) }));

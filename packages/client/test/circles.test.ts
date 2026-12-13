@@ -359,6 +359,12 @@ test("chip in: writers chip in toward a hidden pool; the maker is paid on delive
   const gift = got.find((x) => x.gift)!;
   assert.equal(td.decode(gift.content), "an ink drawing of Dami at the lake");
   assert.deepEqual(gift.gift, { requestId: ci.requestId, handle: "lina" });
+
+  // Letters run again for the same person, who joins the next round with a new link of their own.
+  const next = await host.runAgain({ handle: "host", joinBy: clock + DAY, sealBy: clock + 2 * DAY, opensAt: clock + 4 * DAY });
+  assert.equal((await next.member.view()).settings.honoree, "dami");
+  assert.ok(next.honoreeCode);
+  assert.deepEqual(await ana.nextRound(), { code: next.code, circleKey: next.circleKey });
 });
 
 test("chip in: a swapped key for the honoree is caught at the opening", async () => {
