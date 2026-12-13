@@ -1,5 +1,6 @@
 // Typed client for the Handover backend's HTTP API. Runs in the browser and in Node.
 import type { RecordLock } from "./ckb.ts";
+import type { EntryProof, ShuffleProof } from "../../crypto/src/draw.ts";
 import type { Hex } from "../../crypto/src/handover.ts";
 import type { Receipt } from "../../crypto/src/receipt.ts";
 
@@ -193,7 +194,7 @@ export interface PromiseResult { paymentHash: Hex | null; invoice: string | null
 export interface CircleView {
   cid: Hex; code: string; name: string; template: string; settings: CircleSettingsView; state: CircleState;
   promiseAmount: string; joinBy: number; sealBy: number; opensAt: number; hostMemberId: number;
-  drawAttempt: number; locked: boolean; recordTxHash: string | null; openingPublic: Hex | null;
+  draw: DrawKind; drawAttempt: number; locked: boolean; recordTxHash: string | null; openingPublic: Hex | null;
   members: { id: number; handle: string; role: "member" | "honoree"; state: string; ik: Hex; ivk: Hex; sealed: boolean; birthday: string | null }[];
   /** Letters, for anyone who isn't a writer: the writers are left out of `members` and only counted here. */
   hidden: null | { writers: number; sealed: number };
@@ -212,8 +213,25 @@ export interface CircleView {
 
 export interface PublicCircleView {
   cid: Hex; name: string; template: string; settings: CircleSettingsView; promiseAmount: string;
-  joinBy: number; sealBy: number; opensAt: number; state: CircleState; members: number; host: string;
+  joinBy: number; sealBy: number; opensAt: number; state: CircleState; members: number; host: string; draw: DrawKind;
 }
+
+/** join: everyone shuffles as they join, and nobody has to be there on the day. turns: the older draw, after sign-ups. Letters have none. */
+export type DrawKind = "join" | "turns" | null;
+
+/** The join-time draw: what a joiner shuffles, and what everyone checks before reading it. */
+export interface HatView {
+  state: CircleState; circlePub: Hex; hubPub: Hex; hubProof: { c: string; z: string };
+  version: number; list: Hex[];
+  steps: { member: number; ivk: Hex; entry: Hex; before: Hex; after: Hex; sig: Hex }[];
+  /** The hub's half of every lock, and of whoever dropped out, once sign-ups close. */
+  shares: Hex[] | null; dropped: { at: number; share: Hex }[]; sharesProof: { c: string; z: string } | null;
+  record: Hex | null; recordTxHash: string | null; openingPublic: Hex | null; opensAt: number;
+  /** Once the first member has looked: the seats in order, and half of each request card's lock. */
+  seats: Hex[] | null; cardShares: string[] | null;
+  missed: { member: number; share: Hex; proof: { c: string; z: string }; seat: number | null }[];
+}
+export interface HatAudit { steps: { entryProof: EntryProof; list: Hex[]; proof: ShuffleProof }[] }
 
 export interface DrawView {
   state: CircleState;
@@ -226,7 +244,9 @@ export interface DrawView {
 }
 
 export interface LockView {
-  attempt: number; finalList: Hex[]; finalHash: Hex; openingPublic: Hex; opensAt: number; record: Hex; recordTxHash: string | null;
+  attempt: number;
+  /** Null in a join-time draw until a member has looked. */
+  finalList: Hex[] | null; finalHash: Hex; openingPublic: Hex; opensAt: number; record: Hex; recordTxHash: string | null;
 }
 
 export interface WaitingView {
@@ -237,7 +257,7 @@ export interface WaitingView {
     amount: string;
     /** No promise was kept for this miss: a volunteer makes it, for nothing. */
     unpaid: boolean;
-    /** Unpaid notices: the key a volunteer seals to, and once made, the piece. */
+    /** The key a volunteer seals to (and after a join-time draw, the seat it's for); once made, the piece. */
     backupKey?: Hex;
     piece?: { tag: string; body: Hex } | null;
   }[];
@@ -327,6 +347,12 @@ export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.
       cancel: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/cancel`, b),
       promise: (cid: string, b: SignedBody) => post<PromiseResult>(`/circles/${cid}/promise`, b),
       me: (cid: string, b: SignedBody) => post<MineView>(`/circles/${cid}/me`, b),
+      drawLock: (cid: string, circlePub: Hex) => post<Pick<HatView, "hubPub" | "hubProof">>("/circles/draw-lock", { cid, circlePub }),
+      hat: (cid: string) => get<HatView>(`/circles/${cid}/hat`),
+      hatAudit: (cid: string) => get<HatAudit>(`/circles/${cid}/hat/audit`),
+      seats: (cid: string, b: { shares: Hex[]; proof: { c: string; z: string } }) => post<{ ok: true }>(`/circles/${cid}/hat/seats`, b),
+      missed: (cid: string, b: { member: number; share: Hex; proof: { c: string; z: string } }) => post<{ ok: true }>(`/circles/${cid}/hat/missed`, b),
+      claimWaiting: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/waiting/claim`, b),
       draw: (cid: string) => get<DrawView>(`/circles/${cid}/draw`),
       onion: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/onion`, b),
       round: (cid: string, j: number, b: SignedBody) => post<{ ok: true; outputHash: Hex }>(`/circles/${cid}/rounds/${j}`, b),
