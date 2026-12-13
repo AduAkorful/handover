@@ -613,7 +613,12 @@ export class Member {
       header.reply = (await this.replyKey()).publicKey;
     }
     const sealed = await cc.sealPiece(recipient, opening, this.cid, { header, content: piece.content, hint: piece.hint });
-    return this.api.circles.postPiece(this.cid, await this.signed("piece", { tag: toBase64(sealed.tag), body: toBase64(sealed.body) }));
+    const r = await this.api.circles.postPiece(this.cid, await this.signed("piece", { tag: toBase64(sealed.tag), body: toBase64(sealed.body) }));
+    if (!this.s.sealed) {
+      this.s.sealed = true;
+      await this.persist();
+    }
+    return r;
   }
 
   /** One reply key per member, saved before it goes into a piece, so a note sealed to it always opens here. */
@@ -743,6 +748,12 @@ export class Member {
     if (!op.openingPrivate || !(await cc.openingKeyMatches(op.openingPrivate, rho)))
       throw new VerificationError("the opening key isn't the one in the record");
     const opening = { publicKey: rho, privateKey: op.openingPrivate };
+    // Someone who opens the app for the first time in weeks may still have a notice to claim.
+    if (this.s.entered && this.inDraw(v)) {
+      await this.seatWaiting(v);
+      // Being paid can wait for the next tick; a wallet that's away shouldn't keep the pieces shut.
+      if (this.s.backup && this.s.backup.requestId == null) await this.followBackup(v).catch((e) => { if (e instanceof VerificationError) throw e; });
+    }
     const own = await this.receivingKey();
     const out: OpenedPiece[] = [];
     if (own) {
