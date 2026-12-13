@@ -38,7 +38,7 @@ export const money: Page = async (_, ctx) => {
 
   const record = await myRecord();
   const hub = await api.hub().catch(() => ({ publicKey: null }));
-  const sum = await summarizeRecord(record.map((m) => m.showedUpStatement!).filter(Boolean), hub.publicKey ?? undefined);
+  const sum = await summarizeRecord(record.map((r) => r.statement), hub.publicKey ?? undefined);
 
   const when = (r: (typeof rows)[number]) => ({
     AWAITING_PAYMENT: "Waiting for you to set it aside", HELD: `Back by itself when sealing closes, ${day(r.v.sealBy)}, if yours is sealed`,
@@ -68,7 +68,11 @@ export const money: Page = async (_, ctx) => {
       sum.circles
         ? h("p", { style: "margin:0" }, icon("check"), ` ${plural(sum.circles, "piece")} made on time, ${sum.first ? `since ${day(sum.first)}` : ""}.`)
         : h("p", { class: "muted", style: "margin:0" }, "No pieces yet. Each one you seal on time is signed and kept on this device."),
-      h("p", { class: "small muted", style: "margin:0" }, "Some circles ask less of a promise from people with a record. It's kept on this device only; a circle sees how many you've made, never which circles.")),
+      h("p", { class: "small muted", style: "margin:0" }, "Some circles ask less of a promise from people with a record. It's kept on this device only; a host sees only how many people joined with one."),
+      record.length ? h("ul", { class: "list" }, record.map((r) => h("li", null,
+        h("span", { class: "grow" }, h("b", null, r.name), h("br"), h("span", { class: "small muted" }, `Sealed on time, ${day(r.statement.sealedAt)}`)),
+        h("button", { class: "btn plain sm", type: "button", onclick: () => shareProof(r.statement, r.name) }, "Share proof")))) : null,
+      h("p", { class: "small", style: "margin:0" }, h("a", { href: "#/proof" }, "Check a proof someone sent you"))),
     h("div", { class: "sech" }, h("h2", null, "History")),
     past.length ? h("div", { class: "card pad" }, h("ul", { class: "list" }, past.map(line))) : h("div", { class: "card pad" }, h("p", { class: "muted" }, "Nothing yet. When a promise comes back, it shows up here.")),
   ];
