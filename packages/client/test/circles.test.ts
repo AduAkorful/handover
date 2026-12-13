@@ -417,6 +417,26 @@ test("chip in: a swapped key for the honoree is caught at the opening", async ()
   await assert.rejects(dami.open(), (e) => e instanceof VerificationError && /gift/.test(e.message));
 });
 
+test("chip in: a funded gift that's never made gives every pledge back, and the letters still open", async () => {
+  const { host, ana, dami, offerId } = await lettersWithMaker();
+  await host.startChipIn({ maker: "lina", offerId, note: "a drawing" });
+  await host.chipInto(5n * CKB);
+  await ana.chipInto(3n * CKB);
+  await hub();
+  assert.equal((await ana.chipIn())!.state, "FUNDED");
+  await advance(DAY);
+  await ana.seal({ content: te.encode("Your laugh") });
+  const { requestId } = (await ana.chipIn())!;
+  // The maker never delivers. Payments run on real time, which this test can't move, so their deadline is.
+  circles.db.prepare("update requests set delivery_deadline = ? where id = ?").run(Date.now() - 1, requestId);
+  await advance(3 * DAY);
+  const pool = await createApi(base).pool(requestId);
+  assert.equal(pool.state, "RELEASED");
+  assert.equal(pool.releasedCount, 2);
+  const got = await dami.open();
+  assert.deepEqual(got.map((x) => [td.decode(x.content), !!x.gift]), [["Your laugh", false]]);
+});
+
 test("chip in: a goal not reached when sealing closes gives every pledge back", async () => {
   const { host, ana, offerId } = await lettersWithMaker();
   await host.startChipIn({ maker: "lina", offerId, note: "a drawing" });
