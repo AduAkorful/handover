@@ -6,6 +6,7 @@
 // opening is the one in that record. Every secret (identity keys, draw keys, the circle key,
 // backup keys) stays in the SecretStore.
 import * as cc from "../../crypto/src/circles.ts";
+import * as d from "../../crypto/src/draw.ts";
 import { fromHex, generateEd25519, generateX25519, type Hex, type KeyPair, openPooled, sha256, sign, toHex, verify } from "../../crypto/src/handover.ts";
 import type { Currency } from "../../fiber-rpc/src/index.ts";
 import {
@@ -15,6 +16,7 @@ import {
 import { Buyer, VerificationError } from "./buyer.ts";
 import { type ChainOptions, type ChainStatus, recordOnChain } from "./ckb.ts";
 import type { Deliverer } from "./deliverer.ts";
+import { enter, type Entered, lockCard, openCard, passOnMisses, personsCard, readDraw, seatReviewKey, seatSignature, type SeenDraw } from "./join-draw.ts";
 import { type BuyerRequestSecrets, KEYS, type SecretStore } from "./store.ts";
 import type { Payer, PayoutInvoicer } from "./wallet.ts";
 
@@ -30,6 +32,11 @@ const NEXT_PURPOSE = "next";
 const BIRTHDAY_PURPOSE = "birthday";
 /** The app reminds members of a birthday this far ahead. */
 export const BIRTHDAY_REMINDER_DAYS = 14;
+/** Joining shuffles the newest list; if people keep getting in first, this is when to give up. */
+const JOIN_TRIES = 30;
+/** The states in which the draw can be read. */
+const PAST_DRAW = ["MAKING", "BACKUP", "WAITING", "OPENED"];
+const HALF_CARD_BYTES = 64;
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 /** A commission must be due at least this long before sealing closes (§4.9.4). */
@@ -48,6 +55,11 @@ export interface CircleSecrets {
   ivk: KeyPair;
   /** A fresh draw key per draw attempt; the locked attempt's key is this member's seat. */
   draws: Record<string, KeyPair>;
+  /** Joined with a shuffle: the draw key is draws["0"], and this is what the checks and the card need. */
+  entered?: Entered;
+  seen?: SeenDraw;
+  /** This member sealed a piece, so nobody can be told they missed. */
+  sealed?: boolean;
   onions: number[];
   /** attempt → the final-list hash this device said go to. */
   wentGo: Record<string, Hex>;
@@ -211,15 +223,19 @@ export class Member {
     const cid = cc.newCircleId();
     const circleKey = toHex(cc.newSecret32());
     const ik = await generateX25519(), ivk = await generateEd25519();
+    const draw = p.settings.who === "loop" ? await generateX25519() : null, circle = draw && d.hex(d.share(await d.circleScalar(hexBytes(circleKey), cid), d.G));
+    const first = draw && await enter({
+      cid, circleKey, ivk, draw, card: p.settings.ask === "card" ? p.card ?? "" : null, hat: { ...(await api.circles.drawLock(cid, circle!)), version: 0, list: [] },
+    });
     const payload = {
-      cid, name: p.name, template: p.template, settings: p.settings, promiseAmount: p.promiseShannons.toString(),
+      ...(first ? { draw: first.send } : {}), cid, name: p.name, template: p.template, settings: p.settings, promiseAmount: p.promiseShannons.toString(),
       joinBy: p.joinBy, sealBy: p.sealBy, opensAt: p.opensAt, host: { handle: p.handle, ik: ik.publicKey, ivk: ivk.publicKey },
       ...(p.honoree ? { honoree: { handle: p.honoree } } : {}),
       ...(p.after ? { after: p.after } : {}),
     };
     const r = await api.circles.create(await signedBy(ivk, cid, "create", payload, (opts.now ?? Date.now)()));
     const m = await Member.save(api, store, payer, {
-      cid, memberId: r.memberId, handle: p.handle, role: "member", circleKey, ik, ivk, draws: {}, onions: [], wentGo: {}, card: p.card,
+      cid, memberId: r.memberId, handle: p.handle, role: "member", circleKey, ik, ivk, ...drewWith(draw, first), onions: [], wentGo: {}, card: p.card,
       createdAt: Date.now(),
     }, opts);
     await m.payFirstPromise(r);
@@ -243,9 +259,21 @@ export class Member {
     const payload = {
       handle: p.handle, ik: ik.publicKey, ivk: ivk.publicKey, ...(p.honoreeCode ? { role, honoreeCode: p.honoreeCode } : {}), ...(record ? { record } : {}),
     };
-    const r = await api.circles.join(pub.cid, await signedBy(ivk, pub.cid, "join", payload, (opts.now ?? Date.now)()));
+    const draw = pub.draw === "join" ? await generateX25519() : null;
+    if (draw && !p.circleKey) throw new Error("this invite link is missing its last part; ask for the whole link");
+    let first: Awaited<ReturnType<typeof enter>> | null = null, r;
+    for (let tries = 1; ; tries++) {
+      first = draw && await enter({ cid: pub.cid, circleKey: p.circleKey!, ivk, draw, card: pub.settings.ask === "card" ? p.card ?? "" : null, hat: await api.circles.hat(pub.cid) });
+      try {
+        r = await api.circles.join(pub.cid, await signedBy(ivk, pub.cid, "join", { ...payload, ...(first ? { draw: first.send } : {}) }, (opts.now ?? Date.now)()));
+        break;
+      } catch (e) {
+        // Someone joined in the meantime: shuffle the list they left.
+        if (!(e instanceof ApiError && e.status === 412) || tries >= JOIN_TRIES) throw e;
+      }
+    }
     const m = await Member.save(api, store, payer, {
-      cid: pub.cid, memberId: r.memberId, handle: p.handle, role, circleKey: p.circleKey, ik, ivk, draws: {}, onions: [], wentGo: {},
+      cid: pub.cid, memberId: r.memberId, handle: p.handle, role, circleKey: p.circleKey, ik, ivk, ...drewWith(draw, first), onions: [], wentGo: {},
       card: p.card, createdAt: Date.now(),
     }, opts);
     await m.payFirstPromise(r);
@@ -1109,6 +1137,9 @@ async function readCards(list: WaitingView, key: Uint8Array, cid: string) {
     return { id: w.id, state: w.state, card, amount: w.amount, unpaid: w.unpaid, open: w.state === "WAITING" };
   }));
 }
+
+/** The draw key this device joined with, kept where the older draw keeps its own. */
+const drewWith = (draw: KeyPair | null, first: { entered: Entered } | null): Pick<CircleSecrets, "draws" | "entered"> => (draw && first ? { draws: { "0": draw }, entered: first.entered } : { draws: {} });
 
 async function signedBy(ivk: KeyPair, cid: string, action: string, payload: unknown, time: number): Promise<SignedBody> {
   const body = JSON.stringify(payload);
