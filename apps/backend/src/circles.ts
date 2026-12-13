@@ -626,7 +626,7 @@ export class CircleService {
     const live = (this.db.prepare("select count(*) n from members where circle_id = ? and state = 'IN' and role = 'member'").get(c.id) as { n: number }).n;
     const host = this.db.prepare("select handle from members where id = ?").get(c.host_member_id) as { handle: string };
     return { cid: c.cid, name: c.name, template: c.template, settings: this.publicSettings(c), promiseAmount: c.promise_amount,
-      joinBy: c.join_by, sealBy: c.seal_by, opensAt: c.opens_at, state: c.state, members: live, host: host.handle };
+      joinBy: c.join_by, sealBy: c.seal_by, opensAt: c.opens_at, state: c.state, members: live, host: host.handle, draw: this.drawKind(c) };
   }
 
   /**
@@ -658,7 +658,7 @@ export class CircleService {
       withRecord: live.filter((m) => m.share_bps < FULL_SHARE).length,
       runsAgain: this.db.prepare("select 1 from next_rounds where circle_id = ?").get(c.id) != null,
       promiseAmount: c.promise_amount, joinBy: c.join_by, sealBy: c.seal_by, opensAt: c.opens_at, hostMemberId: c.host_member_id,
-      drawAttempt: c.draw_attempt, locked: c.record != null, recordTxHash: c.record_tx_hash,
+      draw: this.drawKind(c), drawAttempt: c.draw_attempt, locked: c.record != null, recordTxHash: c.record_tx_hash,
       // Letters have no draw to lock: writers seal against ρ from here (loops check it against the record).
       openingPublic: c.opening_public,
       chipIn: this.chipInView(c),
@@ -1624,6 +1624,11 @@ export class CircleService {
     tx(this.db, () => fn(this.circle(cid)));
     this.onCircle(c.id);
     return { ok: true };
+  }
+
+  /** join: drawn as people joined. turns: the older draw, after sign-ups. Letters circles have none. */
+  private drawKind(c: CircleRow): "join" | "turns" | null {
+    return this.settingsOf(c).who === "one" ? null : this.hat.row(c.id) ? "join" : "turns";
   }
 
   private hostIn(c: CircleRow) {
