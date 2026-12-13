@@ -12,3 +12,9 @@ node_modules/
 
 # Backend local data
 apps/backend/data/
+
+# Vercel build
+.vercel/
+
+# Fiber node fetched by the Render build
+infra/render/bin/
