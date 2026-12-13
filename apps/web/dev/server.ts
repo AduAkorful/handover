@@ -119,7 +119,9 @@ await esbuild({
   entryPoints: [path.join(ROOT, "apps/web/vendor/ckb.ts")], outfile: CKB_JS,
   bundle: true, format: "esm", platform: "browser", minify: true, define: { global: "globalThis" }, logLevel: "warning",
 });
-const VENDOR: Record<string, string> = { "/vendor/fiber.js": FIBER_JS, "/vendor/ckb.js": CKB_JS };
+const CURVES_JS = path.join(dir, "curves.js");
+await esbuild({ entryPoints: [path.join(ROOT, "apps/web/vendor/curves.ts")], outfile: CURVES_JS, bundle: true, format: "esm", platform: "browser", minify: true, logLevel: "warning" });
+const VENDOR: Record<string, string> = { "/vendor/fiber.js": FIBER_JS, "/vendor/ckb.js": CKB_JS, "/vendor/curves.js": CURVES_JS };
 
 /** Test money for a wallet connected on this computer: POST {to, ckb} sends it from the app's own testnet wallet. */
 const MAX_TEST_CKB = 500;
@@ -181,7 +183,8 @@ function files(url: URL, res: Res, served: string[]) {
   }
   if (file.endsWith(".ts")) {
     res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
-    return res.end(stripTypeScriptTypes(readFileSync(file, "utf8"), { mode: "strip" }));
+    const js = stripTypeScriptTypes(readFileSync(file, "utf8"), { mode: "strip" });
+    return res.end(js.replace(/from "@noble\/curves\/[^"]+"/g, 'from "/vendor/curves.js"'));
   }
   res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
   createReadStream(file).pipe(res);
