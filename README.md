@@ -150,6 +150,7 @@ code and the recorded results, including the failed runs.
 | `packages/fiber-rpc` | A typed client for the Fiber node |
 | `experiments` | The testnet experiments above |
 | `infra/local` | The script that runs the three local nodes |
+| [`infra/render`](infra/render/README.md) | Runs the hub and its node on Render, with the pages on Vercel |
 
 ## Known limits
 
