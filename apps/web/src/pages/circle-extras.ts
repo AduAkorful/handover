@@ -104,9 +104,10 @@ export async function moreCard(m: Member, v: CircleView, o: Opts): Promise<HTMLE
     v.settings.who === "loop" && m.role === "member" && IN && ["OPEN", "DRAWING", "MAKING"].includes(v.state) ? commissionBox(m, v, o) : null,
     v.settings.miss === "backup" && ["OPEN", "DRAWING", "MAKING", "BACKUP"].includes(v.state) ? onCallBox(m, v) : null,
     v.state === "OPENED" && m.circleKey ? shelfBox(m, o) : null,
+    v.after || v.runsAgain ? roundsBox(m, v, o) : null,
     v.state === "OPENED" ? notesBox(m) : null,
     v.state === "OPENED" && isHost(m, v) && v.settings.miss === "pot" ? potBox(m, o) : null,
-    v.state === "OPENED" && isHost(m, v) ? runAgainBox(m, v) : null,
+    v.state === "OPENED" && isHost(m, v) && !v.runsAgain ? runAgainBox(m, v) : null,
     v.settings.who === "loop" && m.circleKey && v.state !== "CANCELLED" && IN ? lettersBox(m, v, o) : null,
     v.settings.who === "loop" && m.circleKey && v.state !== "CANCELLED" && IN ? birthdayBox(m) : null,
     v.state === "OPEN" && IN ? leaveBox(m, v, o) : null,
@@ -343,11 +344,49 @@ async function shelfBox(m: Member, o: Opts) {
   const err = h("p", { class: "err", role: "alert" });
   return box("The shelf",
     p(items.length ? "What people chose to share with the circle." : "Nothing here yet. Put something you got on the shelf to share it with the circle."),
-    ...items.map((it) => h("div", { class: "piece" },
-      h("div", { class: "from" }, it.from?.handle ? avatar(it.from.handle, true) : icon("gift"), it.from?.handle ? `Made by ${it.from.handle}` : "From the circle", it.name ? h("span", { class: "muted" }, ` · ${it.name}`) : null),
-      pieceBody({ name: it.name, type: it.type ?? "application/octet-stream", content: it.content }, o.clean),
-      it.mine ? action("Take it down", async () => { await m.removeFromShelf(it.id); await o.again(); }, { class: "plain sm", errEl: err }) : null)),
+    ...items.map((it) => shelfItem(it, o, it.mine ? action("Take it down", async () => { await m.removeFromShelf(it.id); await o.again(); }, { class: "plain sm", errEl: err }) : null)),
     err);
+}
+
+function shelfItem(it: ShelfItem, o: Opts, down: HTMLElement | null = null) {
+  return h("div", { class: "piece" },
+      h("div", { class: "from" }, it.from?.handle ? avatar(it.from.handle, true) : icon("gift"), it.from?.handle ? `Made by ${it.from.handle}` : "From the circle", titleOf(it.name) ? h("span", { class: "muted" }, ` · ${it.name}`) : null),
+      pieceBody({ name: it.name, type: it.type ?? "application/octet-stream", content: it.content }, o.clean),
+      it.maker ? askMaker(it.maker) : null,
+      down);
+}
+
+/** Every round of this circle, with what each one left on its shelf (§4.10.3). */
+async function roundsBox(m: Member, v: CircleView, o: Opts) {
+  let list;
+  try { list = await roundsOf(m, v); } catch (e) { return box("Rounds", p(message(e))); }
+  if (list.length < 2) return null;
+  return box("Rounds", h("ol", { class: "rounds" }, list.map((r, i) => {
+    const here = r.cid === v.cid;
+    const when = r.state === "CANCELLED" ? "Cancelled" : r.state === "OPENED" ? `Opened ${dayTime(r.opensAt)}` : `Opens ${dayTime(r.opensAt)}`;
+    const shelf = !here && r.state === "OPENED" && r.m?.circleKey ? roundShelf(r.m, o) : null;
+    return h("li", { "aria-current": here ? "true" : null },
+      h("div", { class: "row" },
+        h("span", { class: "grow" }, h("b", null, `Round ${i + 1}`), here ? h("span", { class: "muted" }, " (this one)") : null, h("br"), h("span", { class: "small muted" }, when, !r.m && !r.invite ? ". You weren't in it." : "")),
+        here ? null : r.m ? h("a", { class: "btn plain sm", href: `#/circle/${r.cid}` }, "Open") : r.invite && r.state === "OPEN" ? h("a", { class: "btn sm", href: r.invite }, "See the invite") : null),
+      shelf);
+  })));
+}
+
+/** Another round's shelf, read when you open it. */
+function roundShelf(m: Member, o: Opts) {
+  const d = h("details", { class: "small" }, h("summary", null, "Its shelf")) as HTMLDetailsElement;
+  const body = h("div", { class: "stack", style: "margin-top:12px" }, p("One moment…"));
+  d.append(body);
+  d.addEventListener("toggle", async () => {
+    if (!d.open || d.dataset.read) return;
+    d.dataset.read = "1";
+    try {
+      const items = await m.shelf();
+      body.replaceChildren(...(items.length ? items.map((it) => shelfItem(it, o)) : [p("Nothing was put on it.")]));
+    } catch (e) { delete d.dataset.read; body.replaceChildren(p(message(e))); }
+  });
+  return d;
 }
 
 async function notesBox(m: Member) {
