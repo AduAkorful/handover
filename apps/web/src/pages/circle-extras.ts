@@ -47,7 +47,7 @@ export function peopleCard(m: Member, v: CircleView) {
       ...row("Sealing closes", dayTime(v.sealBy)),
       ...row("Opens", dayTime(v.opensAt)),
       ...row("Promise", promise > 0n ? `${ckb(promise)}, back by itself if yours is sealed` : "None"),
-      ...(promise > 0n || s.miss !== "none" ? row("If someone misses", LABELS.miss[s.miss]) : []),
+      ...(promise > 0n || s.miss !== "none" ? row("If someone misses", promise === 0n && s.miss === "backup" ? LABELS.stepIn : LABELS.miss[s.miss]) : []),
       ...(s.record ? row("People with a record", `${s.record.min}+ pieces on time put down ${s.record.share === "half" ? "half" : "nothing"}`) : []),
       ...row("Names", LABELS.names[s.names])),
     secretBox(m, v));
@@ -145,8 +145,11 @@ function promiseBox(v: CircleView) {
 async function backupsBox(m: Member, v: CircleView, o: Opts) {
   const you = me(m, v)!;
   if (!you.sealed && !isHost(m, v)) return null;
-  let cards;
+  let cards: Awaited<ReturnType<Member["backupCards"]>>;
   try { cards = await m.backupCards(); } catch (e) { return box("A piece is missing", p(message(e))); }
+  const sig = (cs: typeof cards) => cs.map((c) => `${c.id}:${c.open}`).join();
+  const was = sig(cards);
+  o.live(async () => { if (sig(await m.backupCards()) !== was) await o.again(); });
   if (!cards.length) return null;
   cards = cards.filter((c) => c.open);
   if (!cards.length) return box("A piece is missing", p("Someone's already on it. It opens with everything else."));
