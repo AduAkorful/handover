@@ -166,6 +166,9 @@ export interface ChipIn {
   deliveryDeadline: number;
 }
 
+/** The lock with its seats known. */
+export type CheckedLock = LockView & { finalList: Hex[] };
+
 /** What `checkHat` found. Green only if every field is true. */
 export interface HatCheck {
   finalListMatches: boolean;
@@ -518,14 +521,20 @@ export class Member {
   }
 
   /**
-   * "Check the hat": the locked list is the one this device said go to, its own key is in it
-   * once, and the record is recomputed from what this device saw. `onchain` is false while the
-   * hub keeps the record offchain; with the CKB writer the app compares the transaction too.
+   * "Check the hat": the draw is the one this device checked (or, in an older circle, said go to), its
+   * own key is in it once, and the record follows from what this device saw. With `onChain`, also
+   * asks a CKB node for the record; `onchain` is false while the hub keeps it offchain.
    */
-  /** Checks the locked draw against what this device agreed to; with `onChain`, also asks a CKB node for the record. */
-  async checkHat(opts: { onChain?: boolean } = {}): Promise<HatCheck & { lock: LockView; seat: number }> {
+  async checkHat(opts: { onChain?: boolean } = {}): Promise<HatCheck & { lock: CheckedLock; seat: number }> {
     const v = await this.view();
-    const lock = await this.api.circles.lock(this.cid);
+    if (this.s.entered) {
+      const seen = await this.readHat(v), lock = await this.api.circles.lock(this.cid);
+      if (lock.record !== seen.record || lock.openingPublic !== seen.openingPublic || lock.opensAt !== seen.opensAt || v.opensAt !== seen.opensAt)
+        throw new VerificationError("the draw isn't the one you checked");
+      const ok = { finalListMatches: true, recordMatches: true, mySeatOnce: true, record: lock.record, recordTxHash: lock.recordTxHash };
+      return { ...ok, ...(await this.chainCheck(lock, opts.onChain)), lock: { ...lock, finalList: seen.seats }, seat: seen.seats.indexOf(this.drawKey(0).publicKey) };
+    }
+    const lock = (await this.api.circles.lock(this.cid)) as CheckedLock;
     const final = lock.finalList.map((x) => fromHex(x, cc.DRAW_KEY_BYTES));
     const finalHash = await cc.listHash(final);
     const drawKey = this.drawKey(lock.attempt);
@@ -544,10 +553,14 @@ export class Member {
       recordTxHash: lock.recordTxHash,
     };
     if (!check.finalListMatches || !check.recordMatches || !check.mySeatOnce) throw new VerificationError("the locked draw isn't the one you agreed to");
+    return { ...check, ...(await this.chainCheck(lock, opts.onChain)), lock, seat };
+  }
+
+  private async chainCheck(lock: LockView, ask?: boolean) {
     let chainStatus: HatCheck["chainStatus"] = "unchecked";
     if (lock.recordTxHash == null || lock.recordTxHash === "offchain") chainStatus = "offchain";
-    else if (opts.onChain) chainStatus = await recordOnChain(this.opts.chain ?? {}, lock.recordTxHash, lock.record, (await this.api.hub()).chain?.lock ?? null);
-    return { ...check, onchain: chainStatus === "committed", chainStatus, lock, seat };
+    else if (ask) chainStatus = await recordOnChain(this.opts.chain ?? {}, lock.recordTxHash, lock.record, (await this.api.hub()).chain?.lock ?? null);
+    return { onchain: chainStatus === "committed", chainStatus };
   }
 
   /** Who this member makes for: their card (or the host's prompt) and the key their piece is sealed to. */
