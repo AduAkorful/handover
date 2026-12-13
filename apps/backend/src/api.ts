@@ -28,6 +28,7 @@ const memberParam = (url: URL) => (url.searchParams.has("member") ? Number(url.s
 function circleRoutes(c: CircleService, node?: HubNode, site?: () => string | null): [string, RegExp, Handler][] {
   return [
     ["POST", /^\/circles$/, (_m, b) => c.create(b)],
+    ["POST", /^\/circles\/draw-lock$/, (_m, b) => c.drawLock(b)],
     ["GET", /^\/circles\/c\/([A-Za-z0-9_-]{12})$/, (m) => c.publicView(m[1])],
     ["GET", route(""), (m, _b, url) => c.view(m[1], memberParam(url))],
     ["POST", route("/view"), (m, b) => c.viewAs(m[1], b)],
@@ -35,6 +36,10 @@ function circleRoutes(c: CircleService, node?: HubNode, site?: () => string | nu
     ["POST", route("/join"), (m, b) => c.join(m[1], b)],
     ["POST", route("/leave"), (m, b) => c.leave(m[1], b)],
     ["POST", route("/cancel"), (m, b) => c.cancel(m[1], b)],
+    ["GET", route("/hat"), (m) => c.hatView(m[1])],
+    ["GET", route("/hat/audit"), (m) => c.hatAudit(m[1])],
+    ["POST", route("/hat/seats"), (m, b) => c.postSeats(m[1], b)],
+    ["POST", route("/hat/missed"), (m, b) => c.postMissed(m[1], b)],
     ["GET", route("/draw"), (m) => c.draw(m[1])],
     ["POST", route("/onion"), (m, b) => c.postOnion(m[1], b)],
     ["POST", route("/rounds/(\\d)"), (m, b) => c.postRound(m[1], Number(m[2]), b)],
@@ -49,6 +54,7 @@ function circleRoutes(c: CircleService, node?: HubNode, site?: () => string | nu
     ["POST", route("/me"), (m, b) => c.mine(m[1], b)],
     ["GET", route("/waiting"), (m) => c.waitingList(m[1])],
     ["POST", route("/waiting"), (m, b) => c.postWaiting(m[1], b)],
+    ["POST", route("/waiting/claim"), (m, b) => c.claimWaiting(m[1], b)],
     ["POST", route("/waiting/(\\d+)/take"), (m, b) => c.take(m[1], Number(m[2]), b)],
     ["POST", route("/waiting-payout"), (m, b) => c.waitingPayout(m[1], b)],
     ["GET", route("/pot"), (m) => c.potView(m[1])],
