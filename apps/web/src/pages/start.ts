@@ -1,6 +1,6 @@
 // Start a circle: pick a template, set it up with a live ring and a plain summary, then
-// invite. Dates follow §2.3: a promise is held for at most about 9 days, a loop needs a day
-// for the draw, and a backup maker needs a day before the opening.
+// invite. Dates follow §2.3: a promise is held for at most about 9 days, a loop's sealing
+// closes an hour or more after sign-ups, and a backup maker needs a day before the opening.
 import { type CircleSettingsView, type CircleView, Member } from "../../../../packages/client/src/index.ts";
 import { adopt, LABELS, LATER_TEMPLATES, memberFor, promiseLater, template, TEMPLATES, type TemplateId } from "../circles.ts";
 import { choices, ckb, dayTime, field, h, icon, message, parseCkb } from "../dom.ts";
@@ -105,7 +105,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
     if (d.ask === "host" && !d.prompt.trim()) return "Add the prompt everyone will work from.";
     if (Number.isNaN(d.joinBy) || Number.isNaN(d.sealBy) || Number.isNaN(d.opensAt)) return "Pick all three dates.";
     if (d.joinBy <= t0 + 2 * 60_000) return "Sign-ups need to stay open a little while.";
-    if (d.who === "loop" && d.sealBy < d.joinBy + DAY) return "Sealing needs to close at least a day after sign-ups, so there's time for the draw.";
+    if (d.who === "loop" && d.sealBy < d.joinBy + HOUR) return "Sealing needs to close at least an hour after sign-ups, so there's time to make something.";
     if (d.who === "one" && d.sealBy < d.joinBy) return "Sealing can't close before sign-ups do.";
     const gap = d.miss === "backup" ? DAY : HOUR;
     if (d.opensAt < d.sealBy + gap) return d.miss === "backup" ? "Open at least a day after sealing closes, so someone has time to step in." : "Open at least an hour after sealing closes.";
