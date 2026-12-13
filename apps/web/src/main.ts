@@ -1,10 +1,11 @@
 // Hash router and shell. Each page builds its own DOM and registers cleanups (timers,
 // subscriptions, blob URLs). The circles tick in the background on every page.
 import { startTicker } from "./circles.ts";
-import { h, hue, icon, message } from "./dom.ts";
-import { isLocal, myName } from "./env.ts";
+import { h, hue, icon, message, toast } from "./dom.ts";
+import { isLocal, myName, syncHub } from "./env.ts";
 import { ask, profile, receipt, request, requests } from "./pages/buyer.ts";
 import { circlePage } from "./pages/circle.ts";
+import { walletButton } from "./pages/connect.ts";
 import { home } from "./pages/home.ts";
 import { join } from "./pages/join.ts";
 import { money } from "./pages/money.ts";
@@ -12,6 +13,7 @@ import { proof } from "./pages/proof.ts";
 import { settings } from "./pages/settings.ts";
 import { invitePage, start } from "./pages/start.ts";
 import { studio } from "./pages/studio.ts";
+import { backFromJoyId, finishJoyId, startWallet } from "./wallet.ts";
 import { paintBar, setTheme, theme } from "./theme.ts";
 
 export interface Ctx {
@@ -75,6 +77,7 @@ function chrome(section: string) {
   document.getElementById("tabbar")!.replaceChildren(...tabs());
   const name = myName();
   document.getElementById("me")!.replaceChildren(...[
+    walletButton(),
     themeButton(),
     h("a", { class: "btn ghost sm iconbtn", title: "Settings", href: "#/settings", "aria-current": section === "settings" ? "page" : null }, icon("gear"), h("span", { class: "sr" }, "Settings")),
     name ? h("a", { href: "#/settings", class: "av", style: `--h:${hue(name)}`, "aria-label": `You, ${name}` }, name[0].toUpperCase()) : null,
@@ -132,7 +135,14 @@ async function render() {
   } else swap();
 }
 
+if (backFromJoyId()) {
+  const said = await finishJoyId().catch((e) => { console.error(e); return message(e); });
+  if (said) toast(said);
+}
+startWallet();
 addEventListener("hashchange", render);
+// The hub's clock first, since pages offer dates from it. If the hub is slow, the page doesn't wait long.
+await Promise.race([syncHub(), new Promise((r) => setTimeout(r, 1500))]);
 render();
 startTicker();
 paintBar();
