@@ -164,5 +164,9 @@ code and the recorded results, including the failed runs.
 - Everyone's app has to be open at some point during the draw, because each phone takes a turn.
 - The code hasn't had a security audit.
 
+## Licence
+
+Handover is not open source. All rights are reserved: see [LICENSE](LICENSE).
+
 The fonts, Gloock and Figtree, are under the SIL Open Font License. Their licence texts are
 in [`apps/web/fonts`](apps/web/fonts).

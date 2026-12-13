@@ -1,6 +1,7 @@
 {
   "name": "handover",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "engines": {
     "node": ">=22.18"
