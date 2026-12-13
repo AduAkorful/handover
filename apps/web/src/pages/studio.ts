@@ -33,7 +33,7 @@ export const studio: Page = async (_, ctx) => {
   }
   await d.ensureSlots();
   const [profile, inbox] = await Promise.all([api.profile(handle), d.inbox()]);
-  const link = `${location.origin}${location.pathname}#/@${handle}`;
+  const link = `${appAddress()}#/@${handle}`;
   if (inbox.some((i) => i.request.state === "DELIVERING")) {
     const t = setTimeout(ctx.refresh, 3000);
     ctx.cleanup(() => clearTimeout(t));

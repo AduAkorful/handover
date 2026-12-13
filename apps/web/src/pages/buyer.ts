@@ -338,7 +338,7 @@ export const receipt: Page = async ([idText]) => {
   const check = await verifyReceipt(r);
   const page = await api.profile(r.deliverer.handle).catch(() => null);
   const ok = check.ok && page?.signingPublicKey === r.deliverer.signingPublicKey;
-  const link = `${location.origin}${location.pathname}#/receipt/${id}`;
+  const link = `${appAddress()}#/receipt/${id}`;
   return [
     sheet("white",
       h("div", { class: "sheethead" }, h("span", null, `Receipt ${no(id)}`), h("span", null, "Original")),
