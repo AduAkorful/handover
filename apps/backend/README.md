@@ -11,6 +11,8 @@ Node ≥ 22.18 runs the TypeScript directly. The one dependency, `@ckb-ccc/core`
 ```bash
 npm test            # unit tests against a fake hub node
 npm run backend     # API on 127.0.0.1:8400, hub RPC from HUB_RPC (default http://127.0.0.1:8341)
+# HUB_NODE_AT=/ip4/…/tcp/…/ws  where browsers reach the hub, so wallets in a page can connect
+# SITE=https://…               where people open the app, which invite links use
 node --disable-warning=ExperimentalWarning apps/backend/scripts/e2e.ts   # against the local testnet nodes
 ```
 
@@ -23,6 +25,7 @@ node --disable-warning=ExperimentalWarning apps/backend/scripts/e2e.ts   # again
 | `src/service.ts` | User actions: register, upload slot hashes, offers, requests, pools, pledges, leave, decline, deliver |
 | `src/pool.ts` | Pooled requests: works out the request's state from its pledges; closes a pool and releases its backers |
 | `src/driver.ts` | Poller, deadline scheduler and reconciler in one idempotent step per pledge, plus a sweep for pool deadlines |
+| `src/rooms.ts` | Answers every connection request to the hub's node, with room for what that wallet's owner is owed |
 | `src/api.ts` | HTTP API |
 | `../../packages/fiber-rpc` | Typed fnn v0.10.1 RPC client |
 | `../../packages/crypto` | Crypto v1: slot secrets, X25519 + HKDF + AES-GCM sealing, Ed25519 signatures (WebCrypto, so it also runs in the browser); `receipt.ts` verifies receipts and reviews |
@@ -36,6 +39,8 @@ node --disable-warning=ExperimentalWarning apps/backend/scripts/e2e.ts   # again
 | GET | `/deliverers/@:handle/reviews` | rating, reviews with receipts, previews the buyers chose to show |
 | GET | `/deliverers/:id/inbox` | open requests (sealed) and pools |
 | POST | `/deliverers/:id/slots` | `slots: [{slot, paymentHash}]`, `signature` (Ed25519 over the batch) |
+| POST | `/deliverers/:id/wallet` | `pubkey` (the node they're paid into), `time` (real time, within 2 min), `signature` (over `walletMessage`) → `owed`, `short`, `able` |
+| POST | `/circles/:cid/wallet` | a member's signed action `wallet` with `pubkey` → the same |
 | POST | `/offers` | `delivererId`, `title`, `price` (shannons, string), `deliveryWindowSec` (60 s to about 9.1 days; 9.5 days for a pool, less its funding period); for a pool `pooled: true` and `goal` (`price` is then the smallest pledge) |
 | POST | `/pools` | `offerId`, `text` (public), `fundingPeriodSec`, `amount`, `buyerPublicKey`, `reviewPublicKey` → the starter's `invoice`, `paymentHash` |
 | POST | `/requests/:id/pledges` | `amount`, `buyerPublicKey`, `reviewPublicKey` → this backer's `invoice`, `paymentHash` |
@@ -57,6 +62,12 @@ node --disable-warning=ExperimentalWarning apps/backend/scripts/e2e.ts   # again
 No authentication yet, so it only listens on localhost.
 
 ## Behaviour worth knowing
+
+- **Connections:** the hub's node must have `auto_accept_channel_ckb_funding_amount: 0`
+  (`infra/local/fiber.sh` sets it), because the backend answers instead. While the backend is
+  down, nobody can connect a wallet or top one up. Everyone gets 100 CKB, the reserve that stays
+  locked; someone who's owed gets that much on top. Limits: `maxRoomEach` 1,000 CKB a connection,
+  `maxRoomAll` 10,000 in total. Run one backend per hub node. Balance checks use `CKB_RPC`.
 
 - **Hold length:** the hub's invoice sets `final_expiry_delta` to the delivery window + 10 h 20 min + 1 h, plus 9 h for a single request (so it can still be handed on), so the buyer's payment is held at least that long and the whole window survives. The window starts once the payment is held.
 - **Deadline:** the delivery deadline is pulled in to end at least `payoutMarginMs` (10 h 20 min) before the payment's real hold limit, read from the channel's TLC once the invoice is `Received`. So any on-time delivery can still be paid out (I9), and an unanswered request is released well before fnn would (I3).
