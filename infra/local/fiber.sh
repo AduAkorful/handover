@@ -49,6 +49,10 @@ cmd_init() {
         -e 's/bootnode_addrs:/bootnode_addrs: []/' \
         -e 's/announce_listening_addr: true/announce_listening_addr: false/' \
         "$BIN/config/testnet/config.yml" > "$dir/config.yml"
+    # The hub's backend answers each connection request itself (apps/backend/src/rooms.ts), so the node mustn't.
+    if [[ "$n" == hub ]]; then
+      sed -i 's/^  chain: testnet$/&\n  auto_accept_channel_ckb_funding_amount: 0/' "$dir/config.yml"
+    fi
     echo "$n: created"
   done
 }
