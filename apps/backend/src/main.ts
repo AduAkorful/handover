@@ -1,20 +1,27 @@
 // Starts the Handover backend: database, hub driver and HTTP API.
 //   HUB_RPC   hub fnn RPC URL (default http://127.0.0.1:8341)
 //   DATA_DIR  database and blobs (default apps/backend/data)
-//   PORT      HTTP port (default 8400), bound to 127.0.0.1
+//   PORT      HTTP port (default 8400)
+//   HOST      what to listen on (default 127.0.0.1, this computer only)
+//   HUB_WS    the hub node's peer port, like ws://127.0.0.1:8228. Set it to let wallets in web pages
+//             reach the node through this server's own port
+//   HUB_NODE_AT  how those wallets find it, like /dns4/hub.example.com/tcp/443/wss
 //   HAT       where locked draw records go: "offchain" (default) or "ckb-testnet"
+//   SITE      the https address people open the app at, which invite links use
 //   CKB_RPC   CKB testnet RPC for HAT=ckb-testnet (default https://testnet.ckbapp.dev/, as the Fiber nodes use)
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
-import { createFiberClient } from "../../../packages/fiber-rpc/src/index.ts";
-import { createApi } from "./api.ts";
+import { createChannelDesk, createFiberClient, httpCall } from "../../../packages/fiber-rpc/src/index.ts";
+import { createApi, hubNode } from "./api.ts";
 import { CircleDriver } from "./circle-driver.ts";
 import { AtRest, CircleService } from "./circles.ts";
 import { openDb } from "./db.ts";
 import { Driver } from "./driver.ts";
 import { ckbHatWriter, offchainHatWriter } from "./hat.ts";
+import { ckbBalance, Rooms } from "./rooms.ts";
 import { loadAtRestKey, loadCkbKey, loadHubKey } from "./keys.ts";
+import { openNodeDoor } from "./node-door.ts";
 import { Service } from "./service.ts";
 import { DEFAULT_CONFIG, type HubConfig, type Logger } from "./types.ts";
 
@@ -29,7 +36,8 @@ const log: Logger = {
 };
 
 const db = openDb(path.join(dataDir, "handover.db"));
-const fiber = createFiberClient(process.env.HUB_RPC ?? "http://127.0.0.1:8341");
+const rpc = process.env.HUB_RPC ?? "http://127.0.0.1:8341";
+const fiber = createFiberClient(rpc);
 const svc = new Service(db, fiber, cfg);
 const driver = new Driver(db, fiber, cfg, log);
 svc.onChange = (id) => driver.kick(id);
@@ -51,7 +59,17 @@ const circleDriver = new CircleDriver(circles, hat, log);
 circleDriver.start();
 
 const port = Number(process.env.PORT ?? 8400);
-createApi(svc, log, circles).listen(port, "127.0.0.1", () => log.info("listening", { port }));
+// How wallets inside a web page reach the hub's node. Without it, pages can't connect one.
+const nodeAt = process.env.HUB_NODE_AT;
+const node = nodeAt ? hubNode(nodeAt, (await httpCall(rpc)("node_info")).pubkey) : undefined;
+const desk = createChannelDesk(httpCall(rpc));
+const rooms = new Rooms(svc, circles, desk, ckbBalance(process.env.CKB_RPC ?? "https://testnet.ckbapp.dev/", desk), log);
+rooms.start();
+const site = process.env.SITE ? new URL(process.env.SITE).href : null;
+const api = createApi(svc, log, circles, node, rooms, () => site);
+if (process.env.HUB_WS) openNodeDoor(api, process.env.HUB_WS);
+const host = process.env.HOST ?? "127.0.0.1";
+api.listen(port, host, () => log.info("listening", { host, port }));
 
 for (const sig of ["SIGINT", "SIGTERM"] as const)
   process.on(sig, () => {
