@@ -473,7 +473,7 @@ async function runToOpening(ms: Member[]) {
   await advance(DAY);
   await settle(ms);
   await settle(ms);
-  for (const m of ms) await m.seal({ content: te.encode(`from ${m.handle}`), name: "piece.txt", type: "text/plain", hint: { kind: "text", text: "open me" } });
+  for (const m of ms) await m.seal({ content: te.encode(`from ${m.handle}`), name: "piece.txt", type: "text/plain", hint: { kind: "text", text: "open me" }, maker: `${m.handle}_makes` });
   await advance(3 * DAY);
   await settle(ms);
   await advance(2 * DAY);
@@ -509,6 +509,9 @@ test("a circle opens, runs again, and a member joins round two with half the pro
   assert.equal(td.decode(seen[0].content), td.decode(got.content));
   assert.equal(seen[0].from?.handle, got.from!.handle);
   assert.equal(seen[0].mine, false);
+  // The giver's maker page came along in the piece, and from there to the shelf.
+  assert.equal(got.maker, `${got.from!.handle}_makes`);
+  assert.equal(seen[0].maker, got.maker);
   assert.equal((await ama.shelf())[0].mine, true);
 
   // A thank-you note opens only for the one who made the piece.
@@ -576,12 +579,14 @@ test("names never: shelf items are all one size, and a thank-you reaches its mak
   const [ama] = [ms[1]];
   const [got] = await ama.open();
   assert.equal(got.from, undefined);
+  assert.equal(got.maker, undefined); // a maker page would give the name away
   assert.ok(got.reply);
   await ama.shelve(got);
   const { items, bucket } = await ama.api.circles.shelf(ama.cid);
   assert.equal((await ama.api.circles.body(ama.cid, items[0].body)).length, bucket);
   const [item] = await ms[2].shelf();
   assert.equal(item.from, undefined);
+  assert.equal(item.maker, undefined);
   assert.equal(td.decode(item.content), td.decode(got.content));
 
   await ama.thank(got, "Thank you, whoever you are.");

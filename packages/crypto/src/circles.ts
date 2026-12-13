@@ -347,6 +347,8 @@ export interface PieceHeader {
   giver?: { ivk: Hex; sig: Hex };
   /** Names never: a reply key the giver keeps, so a thank-you note can reach them without a name (§4.10.2). */
   reply?: Hex;
+  /** Names shown: the giver's own maker page, if they chose to send it along (§4.10.7). Their claim, not signed. */
+  maker?: string;
 }
 
 export interface SealedPiece {

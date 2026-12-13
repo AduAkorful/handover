@@ -94,6 +94,13 @@ export interface MemberOptions {
   chain?: ChainOptions;
 }
 
+/** What a member seals. `maker`: their own maker page, sent along only where names are shown. */
+export interface PieceDraft { content: Uint8Array; name?: string; type?: string; hint?: cc.Hint; maker?: string }
+
+/** A maker handle, as the hub allows them. Anything else in a header is dropped. */
+const MAKER = /^[a-z0-9_]{2,32}$/;
+const makerIn = (header: { maker?: string }) => (typeof header.maker === "string" && MAKER.test(header.maker) ? { maker: header.maker } : {});
+
 export interface OpenedPiece {
   name?: string;
   type?: string;
@@ -101,6 +108,8 @@ export interface OpenedPiece {
   hint?: cc.Hint;
   /** When names are shown: the maker's identity key, checked against their signature (kept, with the key it was made for, for the shelf). */
   from?: { ivk: Hex; handle: string | null; sig: Hex; recipient: Hex };
+  /** Names shown: the giver's maker page, if they sent it along. */
+  maker?: string;
   /** A backup made by someone else when the first piece didn't come. */
   backup?: { requestId: number; handle: string };
   /** The gift the circle chipped in for, made by this maker (only for the honoree). */
@@ -124,6 +133,8 @@ export interface ShelfItem {
   content: Uint8Array;
   /** Names shown: who made it, checked against their signature. */
   from?: { ivk: Hex; handle: string | null };
+  /** Names shown: the maker page of whoever made it, as the member who shelved it passed it on. */
+  maker?: string;
   mine: boolean;
 }
 
@@ -490,13 +501,14 @@ export class Member {
   }
 
   /** Seal (or replace, until sealing closes) this member's piece. The hint shows on the envelope before the opening. */
-  async seal(piece: { content: Uint8Array; name?: string; type?: string; hint?: cc.Hint }) {
+  async seal(piece: PieceDraft) {
     const v = await this.view();
     const { recipient, opening } = await this.myPerson();
     const header: cc.PieceHeader = { name: piece.name, type: piece.type };
     if (v.settings.names === "reveal") {
       const msg = await cc.pieceSigMessage({ circleId: this.cid, recipient, content: piece.content, hint: piece.hint });
       header.giver = { ivk: this.s.ivk.publicKey, sig: await sign(this.s.ivk, msg) };
+      Object.assign(header, makerIn(piece));
     } else {
       header.reply = (await this.replyKey()).publicKey;
     }
@@ -514,7 +526,7 @@ export class Member {
   }
 
   /** Replacing is sealing again: the hub keeps the newest until sealing closes. */
-  replace(piece: { content: Uint8Array; name?: string; type?: string; hint?: cc.Hint }) {
+  replace(piece: PieceDraft) {
     return this.seal(piece);
   }
 
@@ -640,7 +652,7 @@ export class Member {
         if (toHex(await sha256(body)) !== t.bodySha256) throw new VerificationError("a piece's body isn't the one its tag names");
         const { header, content } = await cc.openPiece(own, opening, this.cid, tags[t.index], body);
         out.push({
-          name: header.name, type: header.type, content, hint: t.hint, from: await this.checkGiver(v, own.publicKey, header, content, t.hint),
+          name: header.name, type: header.type, content, hint: t.hint, from: await this.checkGiver(v, own.publicKey, header, content, t.hint), ...(v.settings.names === "reveal" ? makerIn(header) : {}),
           ...(v.settings.names === "never" && header.reply ? { reply: header.reply } : {}),
         });
       }
@@ -669,7 +681,7 @@ export class Member {
     const v = await this.view();
     const { header, content } = await cc.openPiece(this.s.backup!.b, opening, this.cid, tag, body);
     return {
-      name: header.name, type: header.type, content, volunteered: true, from: await this.checkGiver(v, this.s.backup!.b.publicKey, header, content),
+      name: header.name, type: header.type, content, volunteered: true, from: await this.checkGiver(v, this.s.backup!.b.publicKey, header, content), ...(v.settings.names === "reveal" ? makerIn(header) : {}),
       ...(v.settings.names === "never" && header.reply ? { reply: header.reply } : {}),
     };
   }
@@ -846,6 +858,7 @@ export class Member {
     const v = await this.view();
     const header: ShelfHeader = { name: piece.name, type: piece.type, hint: piece.hint };
     if (v.settings.names === "reveal" && piece.from) header.giver = { ivk: piece.from.ivk, sig: piece.from.sig, recipient: piece.from.recipient };
+    if (v.settings.names === "reveal") Object.assign(header, makerIn({ maker: piece.backup?.handle ?? piece.maker }));
     const h = te.encode(JSON.stringify(header));
     const plain = concat(u32be(h.length), h, piece.content);
     const size = v.settings.names === "never" ? (await this.api.circles.shelf(this.cid)).bucket - SHELF_OVERHEAD : cc.bucketFor(plain.length);
@@ -875,7 +888,7 @@ export class Member {
         if (!(await verify(header.giver.ivk, msg, header.giver.sig))) throw new VerificationError("a shelf item's maker signature doesn't match");
         from = { ivk: header.giver.ivk, handle: v.members.find((m) => m.ivk === header.giver!.ivk)?.handle ?? null };
       }
-      out.push({ id: it.id, name: header.name, type: header.type, content, from, mine: this.s.shelved?.includes(it.id) ?? false });
+      out.push({ id: it.id, name: header.name, type: header.type, content, from, ...(v.settings.names === "reveal" ? makerIn(header) : {}), mine: this.s.shelved?.includes(it.id) ?? false });
     }
     return out;
   }
@@ -925,7 +938,7 @@ export class Member {
    * Volunteer for an unpaid notice: a miss with no promise behind it. The piece is sealed to the
    * notice's key and the opening key, opens at the opening, and nobody is paid.
    */
-  async volunteer(waitingId: number, piece: { content: Uint8Array; name?: string; type?: string }) {
+  async volunteer(waitingId: number, piece: Omit<PieceDraft, "hint">) {
     const v = await this.view();
     const w = (await this.api.circles.waiting(this.cid)).waiting.find((x) => x.id === waitingId);
     if (!w?.unpaid || !w.backupKey) throw new Error("that notice is paid: make it as a backup");
@@ -934,6 +947,7 @@ export class Member {
     if (v.settings.names === "reveal") {
       const msg = await cc.pieceSigMessage({ circleId: this.cid, recipient: w.backupKey, content: piece.content });
       header.giver = { ivk: this.s.ivk.publicKey, sig: await sign(this.s.ivk, msg) };
+      Object.assign(header, makerIn(piece));
     } else {
       header.reply = (await this.replyKey()).publicKey;
     }
@@ -1100,7 +1114,7 @@ const hexBytes = (h: string) => fromHex(h, 32);
 const sameSha = (digest: Uint8Array, named: string) => toHex(digest).slice(2) === named.replace(/^0x/, "").toLowerCase();
 
 /** A shelf item's header: when names are shown, the giver's signature and the key it was made for. */
-interface ShelfHeader { name?: string; type?: string; hint?: cc.Hint; giver?: { ivk: Hex; sig: Hex; recipient: Hex } }
+interface ShelfHeader { maker?: string; name?: string; type?: string; hint?: cc.Hint; giver?: { ivk: Hex; sig: Hex; recipient: Hex } }
 /** Nonce and tag around a sealed shelf item. */
 const SHELF_OVERHEAD = 28;
 
