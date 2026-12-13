@@ -25,7 +25,8 @@ export interface BuyerRequestSecrets {
   delivererX25519: Hex;
   delivererSigning: Hex;
   b: KeyPair;
-  rk: KeyPair;
+  /** `seat`: the review key is a circle seat's own, which signs a little differently. */
+  rk: KeyPair & { seat?: true };
   /** What the buyer asked for, so the app can show it again. Optional. */
   text?: string;
   /** A pledge to a pooled request (this device backs it, possibly having started it). */

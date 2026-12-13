@@ -2,6 +2,7 @@
 // that matters: the deliverer's keys are pinned when asking, the preimage is checked
 // against the payment hash, and the deliverable is checked against the deliverer's
 // signature before it is opened.
+import { signWithSeat } from "../../crypto/src/draw.ts";
 import * as c from "../../crypto/src/handover.ts";
 import { type Receipt, type ReceiptCheck, verifyReceipt } from "../../crypto/src/receipt.ts";
 import { type AnyRequestView, fromBase64, type HandoverApi, type PoolView, type RequestView, toBase64 } from "./api.ts";
@@ -198,7 +199,8 @@ export class Buyer {
 
   async review(requestId: number, p: { rating: number; text: string; showPreview: boolean }): Promise<Receipt> {
     const s = await this.secrets(requestId);
-    const signature = await c.sign(s.rk, await c.reviewMessage({ requestId, paymentHash: s.paymentHash, ...p }));
+    const msg = await c.reviewMessage({ requestId, paymentHash: s.paymentHash, ...p });
+    const signature = s.rk.seat ? await signWithSeat(s.rk.privateKey, msg) : await c.sign(s.rk, msg);
     const receipt = await this.api.review(requestId, { ...p, signature, ...(s.pooled ? { paymentHash: s.paymentHash } : {}) });
     await this.checkReceipt(receipt, s);
     return receipt;
