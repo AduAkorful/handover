@@ -80,6 +80,11 @@ export const circlePage: Page = async ([cid, query], ctx) => {
         h("b", null, i < st.now ? "✓" : String(i + 1)), h("span", null, n))));
       const spec = await ringSpec(m, v);
       draw(spec);
+      // Drawn before the first check of the draw was done: fill in your place once it is.
+      if (!checking && v.locked && v.settings.who === "loop" && (spec.lines === "faint" || !hats.has(cid))) {
+        checking = true;
+        void hatFor(m).then((hat) => { checking = false; if (hat && hat.seat >= 0 && !closed) void paint(); });
+      }
 
       const key = [v.state, you?.state, you?.sealed, v.promise?.state, v.chipIn?.state, opened(cid), v.locked, v.hidden ? `${v.hidden.writers}/${v.hidden.sealed}` : ""].join("|");
       if (force || key !== panelKey) {
@@ -406,8 +411,6 @@ export const circlePage: Page = async ([cid, query], ctx) => {
   const asking = setInterval(() => { for (const f of [...live, ...moreLive]) void f().catch(() => {}); }, 4000);
   ctx.cleanup(() => clearInterval(asking));
   await paint(true);
-  // A draw that took longer to check than the page waited: draw your thread once it's ready.
-  if (v.locked && m.role === "member" && !hats.has(cid)) void hatFor(m).then((x) => { if (x) void paint(); });
   showTrouble();
   return [
     h("a", { class: "back", href: "#/" }, icon("back"), "Your circles"),
