@@ -13,7 +13,12 @@ browser.
    npm run web:dev
    ```
 
-   Every start begins with empty data, so restart it to begin again.
+   Circles and the test clock are kept between restarts. To begin again with empty data:
+
+   ```bash
+   npm run web:dev -- --fresh
+   ```
+
 3. Open four tabs, one per person. Each origin keeps its own storage, so they behave like
    four phones:
 
@@ -27,7 +32,7 @@ browser.
 4. Keep every promise well under what the hub's channel to the maker holds (about 460 CKB on
    the test nodes), since backup payouts come out of it.
 
-The yellow bar at the top is for testing only. On a circle page it has a button that moves
+The dark bar at the top is for testing only. On a circle page it has a button that moves
 the circles' clock to the next stage ("Skip ahead: …"). Only the circles' clock moves;
 payments still run on real time.
 
