@@ -224,8 +224,17 @@ On 2026-12-13, with the join-time draw:
   sealed, the person waiting was away, and the third one's app put up the notice and they stepped
   in. All three then opened what was made for them. Draw records were kept offchain in this run,
   and no promises were put down.
-- A circle of 50, with one member in the browser and the rest from a script: joining took 1.6 s,
-  and that member's person showed about 10 s after sign-ups closed.
+- The same again with 10 CKB promises on the test nodes and records on CKB testnet. With every tab
+  closed, the record was confirmed 13 s after sign-ups closed, and a CKB node the app doesn't use
+  returned the same 32 bytes ([transaction](https://testnet.explorer.nervos.org/transaction/0x290bbbeb50a8c5e1ee14da8558dbe85699db0a33b5c844c0f5430b29d6fe03e9)).
+  With every tab closed at sealing too, two promises came back and the third was kept. It paid all
+  10 CKB to the backup maker on delivery. The person waiting first came back after the opening and
+  still got their piece.
+- A circle of 50, with one member in the browser and the rest from a script: joining took 1.6 s.
+  With the record on CKB the draw took about 30 s to lock, then that member's person showed 6 s later.
+- Found and fixed: after a first check that took over half a second, the ring could stay without
+  "your person" until the page was reopened; and in a big circle the page still showed sign-ups as
+  open while it checked.
 
 ## Not yet checked
 
