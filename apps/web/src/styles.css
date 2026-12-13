@@ -145,7 +145,7 @@ header.top { display: flex; align-items: center; gap: 18px; padding: 14px max(16
 .seal { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--seal); color: #fff; flex: none;
   box-shadow: inset 0 0 0 3px rgba(255, 255, 255, .18), inset 0 -3px 0 rgba(0, 0, 0, .2); }
 nav.tabs { display: flex; gap: 4px; margin-left: 12px; }
-.tab { min-height: 44px; padding: 0 14px; border-radius: 999px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 8px; text-decoration: none; }
+.tab { min-height: 44px; padding: 0 14px; border-radius: 999px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 8px; text-decoration: none; white-space: nowrap; }
 .tab:hover { color: var(--ink); }
 .tab[aria-current] { color: var(--ink); background: rgba(var(--tint), .08); }
 .tright { margin-left: auto; display: flex; align-items: center; gap: 10px; }
@@ -447,19 +447,25 @@ details[open] > summary { margin-bottom: 10px; }
   
   .stage { min-height: 360px; }
 }
-@media (max-width: 759px) {
+/* The menu needs room next to "Connect wallet": without icons first, then along the bottom. */
+@media (max-width: 1079px) { .tabs .tab svg { display: none; } }
+@media (max-width: 899px) {
   nav.tabs { display: none; }
   .tabbar { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; background: var(--card); border-top: 1px solid var(--ink);
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)); }
   .tabbar .tab { flex-direction: column; gap: 2px; font-size: 12px; justify-content: center; min-height: 52px; padding: 0 4px; }
   .tabbar .tab[aria-current] { background: var(--card2); }
-  .next { grid-template-columns: minmax(0, 1fr); }
-  .next .mini { height: 170px; }
-  .two, .three { grid-template-columns: minmax(0, 1fr); }
   header.top { gap: 10px; }
   .toast { bottom: 84px; }
 }
+@media (max-width: 759px) {
+  .next { grid-template-columns: minmax(0, 1fr); }
+  .next .mini { height: 170px; }
+  .two, .three { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 480px) {
+  /* The seal stands for the name, so the wallet button fits. */
+  .logo span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .steps { flex-wrap: nowrap; }
   .steps li:not(.now) { padding: 0 6px; }
   .steps li:not(.now) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
