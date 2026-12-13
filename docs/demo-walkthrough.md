@@ -36,8 +36,8 @@ The dark bar at the top is for testing only. On a circle page it has a button th
 the circles' clock to the next stage ("Skip ahead: …"). Only the circles' clock moves;
 payments still run on real time.
 
-Every tab polls every 5 seconds. Leave all four tabs open while the draw runs: each one
-has to take its turn.
+Every tab checks for news every 5 seconds. Only the person acting needs their tab open: the
+draw needs nobody.
 
 ## Demo 1: a creative exchange with a backup
 
@@ -46,8 +46,9 @@ has to take its turn.
    card. Create it, then copy the invite link.
 2. **kofi, mika and juno** each open the link in their own tab, pick a name, fill in a
    request card and join. Each puts down the promise. The ring fills a seat for each one.
-3. On ama's circle page, press **Skip ahead: sign-ups close**. The ring turns to "?"
-   tokens while each tab shuffles in turn, then shows only your own line: "your person".
+3. On ama's circle page, press **Skip ahead: sign-ups close**. The draw is
+   already done, so the ring soon shows only your own line: "your person". To make the point,
+   close the other three tabs first and open them again after.
    Under "How the secret is kept", **Check the hat** confirms the locked hat and its record.
 4. Everyone except **mika** makes a piece and seals it. ama can add a hint to the envelope.
    Each person sees "Something's waiting for you" as soon as their piece arrives.
