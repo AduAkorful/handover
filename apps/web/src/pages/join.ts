@@ -65,8 +65,8 @@ export const join: Page = async ([code, circleKey, honoreeCode], ctx) => {
       }, memberOpts());
       if (!honoree) setMyName(handle);
       adopt(m);
-      toast(m.joined && m.joined.share < 1 ? `You're in. Your record lowered your promise.` : "You're in.");
-      location.hash = `#/circle/${m.cid}`;
+      if (!m.unpaid) toast(m.joined && m.joined.share < 1 ? `You're in. Your record lowered your promise.` : "You're in.");
+      location.hash = m.unpaid ? promiseLater(m, "Your seat is kept") : `#/circle/${m.cid}`;
     } catch (e) {
       err.textContent = message(e);
       btn.disabled = false;
