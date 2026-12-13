@@ -507,10 +507,11 @@ export class CircleService {
     const c = this.circle(cid);
     const m = await this.signer(c, s, "card");
     const blob = b64(parse(s.payload).card, "card");
-    if (blob.length !== CARD_SEALED_BYTES) throw new UserError(`a sealed card is ${CARD_SEALED_BYTES} bytes`);
+    const early = this.hat.row(c.id) != null, size = early ? LOCKED_CARD_BYTES : CARD_SEALED_BYTES;
+    if (blob.length !== size) throw new UserError(`a sealed card is ${size} bytes`);
     tx(this.db, () => {
       const cur = this.circle(cid);
-      if (cur.state !== "MAKING") throw new UserError("cards are posted after the draw, before sealing closes", 409);
+      if (cur.state !== "MAKING" && !(early && ["OPEN", "DRAWING"].includes(cur.state))) throw new UserError(early ? "sealing has closed" : "cards are posted after the draw, before sealing closes", 409);
       if (m.state !== "IN" || m.role !== "member") throw new UserError("you're not in this circle", 403);
       this.db.prepare("insert into cards (circle_id, member_id, blob) values (?, ?, ?) on conflict (circle_id, member_id) do update set blob = excluded.blob")
         .run(cur.id, m.id, blob);
@@ -521,7 +522,9 @@ export class CircleService {
   /** All cards, ordered by their hash so the order says nothing about who posted them. */
   cards(cid: string) {
     const c = this.circle(cid);
-    const rows = this.db.prepare("select blob from cards where circle_id = ?").all(c.id) as { blob: Uint8Array }[];
+    // While people come and go, watching the list change would show which card is whose.
+    if (c.state === "OPEN") return { cards: [] };
+    const rows = this.db.prepare("select c.blob from cards c join members m on m.id = c.member_id where c.circle_id = ? and m.state = 'IN'").all(c.id) as { blob: Uint8Array }[];
     return { cards: sortByHash(rows.map((r) => Buffer.from(r.blob))).map((b) => b.toString("base64")) };
   }
 
