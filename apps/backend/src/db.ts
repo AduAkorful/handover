@@ -7,6 +7,26 @@ import { DatabaseSync } from "node:sqlite";
 
 export type Db = DatabaseSync;
 
+const waitingTable = (name: string) => `create table if not exists ${name} (
+  id         integer primary key,
+  circle_id  integer not null references circles(id),
+  -- Null until the person waiting says it's theirs: with a join-time draw only their seat is known.
+  member_id  integer unique references members(id),
+  draw_key   text not null,
+  card       blob not null,
+  backup_key text not null,
+  review_key text not null,
+  promise_id integer unique references promises(id),
+  request_id integer references requests(id),
+  state      text not null check (state in ('WAITING', 'TAKEN', 'DELIVERED', 'OWED', 'PAYING', 'PAID', 'UNMADE')),
+  volunteer_member_id    integer references members(id),
+  volunteer_deliverer_id integer references deliverers(id),
+  volunteer_tag          blob,
+  volunteer_body_blob_id integer references blobs(id),
+  created_at integer not null,
+  unique (circle_id, draw_key)
+);`;
+
 const SCHEMA = `
 create table if not exists deliverers (
   id                integer primary key,
@@ -349,24 +369,7 @@ create index if not exists promises_active on promises(state, next_check_at);
 --   OWED     the deadline passed: pay the person waiting
 --   PAYING   a payout to them is in flight PAID    paid to the person waiting
 --   UNMADE   an unpaid notice nobody made
-create table if not exists waiting (
-  id         integer primary key,
-  circle_id  integer not null references circles(id),
-  member_id  integer not null unique references members(id),
-  draw_key   text not null,
-  card       blob not null,
-  backup_key text not null,
-  review_key text not null,
-  promise_id integer unique references promises(id),
-  request_id integer references requests(id),
-  state      text not null check (state in ('WAITING', 'TAKEN', 'DELIVERED', 'OWED', 'PAYING', 'PAID', 'UNMADE')),
-  volunteer_member_id    integer references members(id),
-  volunteer_deliverer_id integer references deliverers(id),
-  volunteer_tag          blob,
-  volunteer_body_blob_id integer references blobs(id),
-  created_at integer not null,
-  unique (circle_id, draw_key)
-);
+${waitingTable("waiting")}
 
 -- The wallet each person is paid into, as they named it themselves (signed). Private to the hub.
 create table if not exists wallets (
@@ -467,18 +470,36 @@ create table if not exists record_uses (
 `;
 
 // Bumped when the schema changes. There are no migrations yet: an older database is refused.
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 export function openDb(path: string): Db {
   const db = new DatabaseSync(path);
   db.exec("pragma journal_mode = wal; pragma foreign_keys = on; pragma busy_timeout = 5000;");
   const version = (db.prepare("pragma user_version").get() as { user_version: number }).user_version;
   const fresh = !db.prepare("select 1 from sqlite_master where type = 'table' and name = 'requests'").get();
-  if (!fresh && version !== SCHEMA_VERSION)
+  if (!fresh && version === 8) waitingMayBeUnclaimed(db);
+  else if (!fresh && version !== SCHEMA_VERSION)
     throw new Error(`database ${path} has schema ${version}, this hub needs ${SCHEMA_VERSION}; move it aside and start fresh`);
   db.exec(SCHEMA);
   db.exec(`pragma user_version = ${SCHEMA_VERSION}`);
   return db;
+}
+
+/** 8 to 9: a waiting notice can go up before anyone knows whose it is. SQLite can't drop "not null", so the table is made again. */
+function waitingMayBeUnclaimed(db: Db) {
+  db.exec("pragma foreign_keys = off");
+  try {
+    tx(db, () => {
+      db.exec(`${waitingTable("waiting_9")}
+        insert into waiting_9 select * from waiting;
+        drop table waiting;
+        alter table waiting_9 rename to waiting;
+        pragma user_version = 9;`);
+      if (db.prepare("pragma foreign_key_check").all().length) throw new Error("the database's links broke while updating it; nothing was changed");
+    });
+  } finally {
+    db.exec("pragma foreign_keys = on");
+  }
 }
 
 // Runs fn inside one write transaction. Nested calls join the outer one.

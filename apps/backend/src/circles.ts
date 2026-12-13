@@ -162,7 +162,8 @@ export interface PromiseRow {
 export interface WaitingRow {
   id: number;
   circle_id: number;
-  member_id: number;
+  /** Null until the person waiting claims it: with a join-time draw only their seat is known. */
+  member_id: number | null;
   draw_key: Hex;
   card: Uint8Array;
   backup_key: Hex;
