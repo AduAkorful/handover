@@ -22,6 +22,9 @@ type Hat = HatCheck & { lock: { finalList: string[] }; seat: number };
 /** Opened pieces stay in memory while the app is open, so a repaint doesn't open them again. */
 const openedPieces = new Map<string, OpenedPiece[]>();
 const hats = new Map<string, Hat>();
+/** The first look at a big draw checks everyone's shuffle, which takes seconds: the page doesn't wait longer than this. */
+const SLOW = 500;
+const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export const circlePage: Page = async ([cid, query], ctx) => {
   let m: Member;
@@ -151,7 +154,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
       const host = isHost(m, v);
       const out: Node[] = [
         h("h2", null, host ? "Your circle is open" : "You're in"),
-        h("p", { class: "muted" }, `Sign-ups close ${dayTime(v.joinBy)}, in ${left(v.joinBy, now())}. ${v.settings.who === "loop" ? "Then the hat is shuffled and you'll see who you're making for." : `Then everyone writes to ${honoreeOf(v)}.`}`),
+        h("p", { class: "muted" }, `Sign-ups close ${dayTime(v.joinBy)}, in ${left(v.joinBy, now())}. ${v.settings.who === "loop" ? "Then you'll see who you're making for. Nobody has to be here for the draw." : `Then everyone writes to ${honoreeOf(v)}.`}`),
       ];
       const inv = host ? savedInvite(cid) : null;
       if (inv) out.push(inviteBlock(inv, v));
@@ -170,6 +173,10 @@ export const circlePage: Page = async ([cid, query], ctx) => {
     }
 
     function drawingPanel(): Node[] {
+      if (v.draw === "join") return [
+        h("h2", null, "The draw is being locked"),
+        h("p", { class: "muted" }, "Everyone shuffled the hat as they joined, so there's nothing left to do. In a minute or two you'll see who you're making for. You can close the app and come back any time."),
+      ];
       const progress = h("p", { class: "small muted" }, "Starting…");
       const meter = h("div", { class: "meter", role: "progressbar", "aria-label": "Shuffling", "aria-valuemin": "0", "aria-valuemax": "100" }, h("i", { style: "width:4%" }));
       const read = async () => {
@@ -203,6 +210,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
       } else {
         const slot = h("div", null);
         let shown = "";
+        slot.append(h("p", { class: "loading" }, "Checking the draw…"));
         const fill = async () => {
           if (shown && !shown.startsWith("null|null") && !shown.startsWith("!")) return; // a card doesn't change after the draw
           let node: Node, sig: string;
@@ -213,14 +221,14 @@ export const circlePage: Page = async ([cid, query], ctx) => {
               ? h("div", { class: "rc" }, h("b", null, "Your person, and the prompt"), h("div", { class: "body" }, p.prompt))
               : p.card != null
                 ? h("div", { class: "rc" }, h("b", null, "Your person's request card"), h("div", { class: "body" }, p.card.trim() || "They left it blank. Surprise them."))
-                : h("div", { class: "rc" }, h("b", null, "Your person's request card"), h("div", { class: "body muted" }, "On its way: it shows here as soon as their phone sends it."));
+                : h("div", { class: "rc" }, h("b", null, "Your person's request card"), h("div", { class: "body muted" }, v.draw === "join" ? "We couldn't open their card. Make something you'd love to get yourself." : "On its way: it shows here as soon as their phone sends it."));
           } catch (e) {
             sig = `!${message(e)}`;
             node = h("p", { class: "err" }, message(e));
           }
           if (sig !== shown) { shown = sig; slot.replaceChildren(node); }
         };
-        await fill();
+        await Promise.race([fill(), pause(SLOW)]);
         live.push(fill);
         out.push(slot);
       }
@@ -256,12 +264,12 @@ export const circlePage: Page = async ([cid, query], ctx) => {
             ...tags.map((t) => envelope(`Opens ${day(v.opensAt)}`, t.hint, clean)),
             h("p", { class: "small muted", style: "margin:0" }, `It stays sealed until ${dayTime(v.opensAt)}, for everyone at once.`))] : []));
         };
-        await fill();
+        await Promise.race([fill(), pause(SLOW)]);
         live.push(fill);
         out.push(slot);
       }
       if (v.state === "BACKUP" || v.state === "WAITING") {
-        // Your own device raises the notice, a moment after sealing closes.
+        // The next phone to open the circle puts the notice up, and yours claims it.
         const slot = h("div", { style: "display:contents" });
         const fill = async () => {
           const mine = await m.mine();
@@ -396,6 +404,8 @@ export const circlePage: Page = async ([cid, query], ctx) => {
   const asking = setInterval(() => { for (const f of [...live, ...moreLive]) void f().catch(() => {}); }, 4000);
   ctx.cleanup(() => clearInterval(asking));
   await paint(true);
+  // A draw that took longer to check than the page waited: draw your thread once it's ready.
+  if (v.locked && m.role === "member" && !hats.has(cid)) void hatFor(m).then((x) => { if (x) void paint(); });
   showTrouble();
   return [
     h("a", { class: "back", href: "#/" }, icon("back"), "Your circles"),
@@ -409,7 +419,7 @@ function line(m: Member, v: CircleView) {
   const { count: n, sealed } = writersOf(v);
   switch (v.state) {
     case "OPEN": return `${plural(n, "person")} ${v.settings.who === "one" ? "writing" : "in"}. Sign-ups close ${dayTime(v.joinBy)}.`;
-    case "DRAWING": return "Sign-ups closed. The hat is being shuffled.";
+    case "DRAWING": return v.draw === "turns" ? "Sign-ups closed. The hat is being shuffled." : "Sign-ups closed. The draw is being locked.";
     case "MAKING": return `${status(v)}. Sealing closes ${dayTime(v.sealBy)}. Opens ${dayTime(v.opensAt)}.`;
     case "BACKUP": return `Sealing closed. Backups are being made. Opens ${dayTime(v.opensAt)}.`;
     case "WAITING": return `${sealed === n ? "Everything's sealed" : "Sealing closed"}. Opens ${dayTime(v.opensAt)}.`;
@@ -450,8 +460,8 @@ async function ringSpec(m: Member, v: CircleView): Promise<RingSpec> {
     };
   }
   if (v.state === "DRAWING")
-    return { shape: "loop", lines: "none", shuffling: true, seats: writers.map(() => ({ hidden: true })), label: "The hat is being shuffled. Nobody can see the loop." };
-  const hat = v.locked ? await hatFor(m) : null;
+    return { shape: "loop", lines: "none", shuffling: true, seats: writers.map(() => ({ hidden: true })), label: v.draw === "turns" ? "The hat is being shuffled. Nobody can see the loop." : "The draw is being locked. Nobody can see the loop." };
+  const hat = v.locked ? await Promise.race([hatFor(m), pause(SLOW).then(() => null)]) : null;
   const n = hat?.lock.finalList.length ?? writers.length;
   const mySeat = hat?.seat ?? -1;
   const seats: Seat[] = Array.from({ length: n }, (_, i) => i === mySeat ? { name: m.handle, you: true, sealed: me(m, v)?.sealed } : i === personOf(mySeat, n) && mySeat >= 0 ? { hidden: true, mark: true, label: "your person" } : { hidden: true });

@@ -1,5 +1,5 @@
-// This device's circles: loaded once, ticked every 5 s while the app is open (the draw needs
-// every phone to take its turn), and announced to whichever page is showing when they change.
+// This device's circles: loaded once, ticked every 5 s while the app is open (so whatever
+// this phone can do gets done; no circle waits for it), and announced to whichever page is showing when they change.
 import { ApiError, CIRCLE_KEYS, type CircleSettingsView, type CircleView, Deliverer, Member, type ShowedUpStatement } from "../../../packages/client/src/index.ts";
 import type { TEMPLATE_IDS } from "../../../packages/crypto/src/circles.ts";
 import { ckb, dayTime, message, toast } from "./dom.ts";
@@ -186,7 +186,7 @@ export function nextStep(m: Member, v: CircleView): { title: string; detail: str
     if (isHost(m, v)) return { title: "Invite your people", detail: `${writersOf(v).count} in so far. Sign-ups close ${dayTime(v.joinBy)}` };
     return null;
   }
-  if (v.state === "DRAWING") return { title: "The hat is being shuffled", detail: "Your phone takes its turn while the app is open" };
+  if (v.state === "DRAWING" && v.draw === "turns") return { title: "The hat is being shuffled", detail: "Your phone takes its turn while the app is open" };
   if (v.state === "MAKING" && m.role === "member" && !you.sealed)
     return { title: v.settings.who === "one" ? `Write your letter for ${honoreeOf(v)}` : `Make your ${word} for your person`, detail: `Due ${dayTime(v.sealBy)}` };
   if (v.state === "BACKUP" && v.settings.miss === "backup" && (you.sealed || isHost(m, v))) return { title: "A piece is missing. Step in?", detail: v.promiseAmount === "0" ? "Make one as a kindness" : "A backup maker is paid on delivery" };
@@ -199,7 +199,7 @@ export function status(v: CircleView) {
   const { count: n, sealed } = writersOf(v);
   switch (v.state) {
     case "OPEN": return v.settings.who === "one" ? `${n} writing` : `${n} in`;
-    case "DRAWING": return "Shuffling the hat";
+    case "DRAWING": return v.draw === "turns" ? "Shuffling the hat" : "Locking the draw";
     case "MAKING": return `${sealed} of ${n} sealed`;
     case "BACKUP": return "Backups being made";
     case "WAITING": return sealed === n ? "All sealed" : "Sealing closed";
