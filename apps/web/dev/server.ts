@@ -196,3 +196,24 @@ createServer((req, res) => {
   if (rpc) return forward(req, res, NODES[rpc[1]], "/");
   files(url, res, SERVED);
 }).listen(PORT, "127.0.0.1", () => console.log(`app http://127.0.0.1:${PORT}/  harness http://127.0.0.1:${PORT}/apps/web/dev/harness.html  (backend data in ${dir}, draw records ${hatMode})`));
+
+// The same app as people elsewhere get it, for share.ts to put behind a public address: the pages,
+// the API and the hub's node for wallets. The test nodes, test money and test clock stay here.
+const SHARED = ["apps/web/index.html", "apps/web/approve.html", "apps/web/logo.svg", "apps/web/src", "apps/web/fonts", "packages/client/src", "packages/crypto/src", "packages/fiber-rpc/src"];
+const sharedFiles = SHARED.map((d) => path.join(ROOT, d) + (path.extname(d) ? "" : path.sep));
+const shared = createServer((req, res) => {
+  let url: URL;
+  // Anyone can send anything here: an address that can't be read mustn't take the server down.
+  try { url = new URL(req.url ?? "/", "http://localhost"); decodeURIComponent(url.pathname); }
+  catch { res.writeHead(400); return res.end("bad address"); }
+  if (url.pathname === "/api/hub") {
+    const s = site();
+    const at = s && new URL(s).protocol === "https:" ? hubNode(`/dns4/${new URL(s).hostname}/tcp/443/wss`, node.pubkey) : node;
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify({ publicKey: circles.hubKey?.publicKey ?? null, chain: circles.chain, node: at, site: s, now: circles.now() }));
+  }
+  if (url.pathname.startsWith("/api/")) return forward(req, res, backendPort, url.pathname.slice(4) + url.search);
+  files(url, res, sharedFiles);
+});
+openNodeDoor(shared, process.env.HUB_WS ?? "ws://127.0.0.1:8241");
+shared.listen(PORT + 1, "127.0.0.1", () => console.log(`to share: http://127.0.0.1:${PORT + 1}/ (node apps/web/dev/share.ts gives it a public address)`));
