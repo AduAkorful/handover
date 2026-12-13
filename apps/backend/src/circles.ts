@@ -1384,8 +1384,10 @@ export class CircleService {
 
   /** Members in the draw who put down no promise and sealed nothing, beyond the unpaid notices already up. */
   private unpaidMissLeft(c: CircleRow) {
+    // Nothing was put down either because the circle has no promise, or because a record waived it.
     const missed = this.db.prepare(
-      `select count(*) n from members m where m.circle_id = ? and m.state = 'IN' and m.role = 'member' and m.share_bps = 0
+      `select count(*) n from members m join circles c on c.id = m.circle_id
+       where m.circle_id = ? and m.state = 'IN' and m.role = 'member' and (m.share_bps = 0 or c.promise_amount = '0')
        and not exists (select 1 from pieces p where p.circle_id = m.circle_id and p.member_id = m.id)`,
     ).get(c.id) as { n: number };
     const up = this.db.prepare("select count(*) n from waiting where circle_id = ? and promise_id is null").get(c.id) as { n: number };

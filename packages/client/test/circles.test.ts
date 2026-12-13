@@ -238,6 +238,30 @@ test("no promise behind a miss: the notice goes up unpaid, a member volunteers, 
   assert.deepEqual(await helper.thanks(), ["Thank you for stepping in."]);
 });
 
+test("a circle with no promise: a miss goes up unpaid, and a member steps in", async () => {
+  const { member: host, code, circleKey } = await Member.create(createApi(base), new MemoryStore(), wallet(), {
+    name: "Kind swap", template: "exchange", settings: LOOP, promiseShannons: 0n,
+    joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "host", card: "anything",
+  }, opts());
+  const ms = [host];
+  for (const h of ["ama", "kofi", "esi"]) ms.push(await Member.join(createApi(base), new MemoryStore(), wallet(), { code, circleKey, handle: h, card: h }, opts()));
+  await advance(DAY);
+  await settle(ms);
+  await settle(ms);
+  const late = ms[1];
+  for (const m of ms) if (m !== late) await m.seal({ content: te.encode(`from ${m.handle}`) });
+  const waiter = (await Promise.all(ms.map(async (m) => [m, (await m.arrived()).length] as const))).find(([, n]) => n === 0)![0];
+  await advance(3 * DAY);
+  await settle(ms);
+  assert.equal((await waiter.mine()).waiting!.unpaid, true);
+  const helper = ms.find((m) => m !== waiter && m !== late)!;
+  const notices = await helper.backupCards();
+  assert.equal(notices.length, 1); // one miss, one notice
+  await helper.volunteer(notices[0].id, { content: te.encode("a lighthouse"), name: "gift.txt" });
+  await advance(2 * DAY);
+  assert.deepEqual((await waiter.open()).map((p) => [td.decode(p.content), p.volunteered]), [["a lighthouse", true]]);
+});
+
 test("letters: the honoree joins with their code; writers seal to them; everything opens together", async () => {
   const api = createApi(base);
   const settings = { who: "one", ask: "host", prompt: "A memory with Dami", seal: ["write"], miss: "none", names: "reveal" } as const;
