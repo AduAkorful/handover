@@ -216,7 +216,7 @@ export const markOpened = (cid: string) => localStorage.setItem(OPENED_KEY(cid),
 
 const te = new TextEncoder(), td = new TextDecoder();
 export const MAX_FILE = 10 * 1024 * 1024;
-export type Draft = { mode: "write" | "file" | "link"; title: string; text: string; link: string; file: File | null; hint: string };
+export type Draft = { mode: "write" | "file" | "link"; title: string; text: string; link: string; file: File | null; hint: string; /** Send your maker page along. Unset: only if it has your circle name. */ maker?: boolean };
 export const emptyDraft = (mode: Draft["mode"] = "write"): Draft => ({ mode, title: "", text: "", link: "", file: null, hint: "" });
 
 export function draftReady(d: Draft) {
@@ -282,4 +282,18 @@ export async function myMaker(make: boolean, handle?: string): Promise<Deliverer
   if (keys.length) return Deliverer.load(api, store, invoicer(), keys[0].slice("deliverer/".length), { currency: CURRENCY });
   if (!make) return null;
   return Deliverer.create(api, store, invoicer(), { handle: handle!, displayName: handle! }, { currency: CURRENCY });
+}
+
+/** This device's maker page, if it has something on offer: what "ask them for something" can open. */
+export async function myMakerPage(): Promise<string | null> {
+  const d = await myMaker(false).catch(() => null);
+  if (!d) return null;
+  const p = await api.profile(d.handle).catch(() => null);
+  return p?.offers.some((o) => !o.goal) ? d.handle : null;
+}
+
+/** The promise didn't go through, but the seat is kept: gives the page that says why and where it can be finished. */
+export function promiseLater(m: Member, kept: string) {
+  toast(`${kept}. One step left: your promise.`);
+  return `#/circle/${m.cid}`;
 }
