@@ -138,6 +138,7 @@ export const LABELS = {
   ask: { card: "Their request card", host: "The host's prompt" },
   seal: { write: "Writing", file: "Picture or file", link: "Link" },
   miss: { backup: "A backup maker steps in", pot: "Their promise goes to the group pot", none: "Nothing happens" },
+  stepIn: "Someone steps in and makes one",
   names: { reveal: "Shown when it opens", never: "Never shown" },
 } as const;
 
@@ -180,7 +181,7 @@ export function nextStep(m: Member, v: CircleView): { title: string; detail: str
   const word = pieceWord(v);
   if (!you || you.state === "LEFT" || you.state === "REMOVED") return null;
   if (v.state === "OPEN") {
-    if (v.promise?.state === "AWAITING_PAYMENT") return { title: "Finish setting aside your promise", detail: `${ckb(v.promise.amount)}, back by itself` };
+    if (v.promise && ["CREATED", "AWAITING_PAYMENT", "ABANDONED"].includes(v.promise.state)) return { title: "Finish setting aside your promise", detail: `${ckb(v.promise.amount)}, back by itself` };
     if (m.role === "member" && v.settings.who === "loop" && v.settings.ask === "card" && !m.card.trim()) return { title: "Fill in your request card", detail: `Sign-ups close ${dayTime(v.joinBy)}` };
     if (isHost(m, v)) return { title: "Invite your people", detail: `${writersOf(v).count} in so far. Sign-ups close ${dayTime(v.joinBy)}` };
     return null;
@@ -188,7 +189,7 @@ export function nextStep(m: Member, v: CircleView): { title: string; detail: str
   if (v.state === "DRAWING") return { title: "The hat is being shuffled", detail: "Your phone takes its turn while the app is open" };
   if (v.state === "MAKING" && m.role === "member" && !you.sealed)
     return { title: v.settings.who === "one" ? `Write your letter for ${honoreeOf(v)}` : `Make your ${word} for your person`, detail: `Due ${dayTime(v.sealBy)}` };
-  if (v.state === "BACKUP" && v.settings.miss === "backup" && (you.sealed || isHost(m, v))) return { title: "A piece is missing. Step in?", detail: "A backup maker is paid on delivery" };
+  if (v.state === "BACKUP" && v.settings.miss === "backup" && (you.sealed || isHost(m, v))) return { title: "A piece is missing. Step in?", detail: v.promiseAmount === "0" ? "Make one as a kindness" : "A backup maker is paid on delivery" };
   if (v.state === "OPENED" && !opened(v.cid)) return { title: "It's open", detail: "Break the seal" };
   return null;
 }
