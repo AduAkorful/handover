@@ -3,7 +3,7 @@
 // the payment plumbing out of sight.
 import { ApiError, Buyer, FINAL_STATES, type Receipt, type RequestView, VerificationError, verifiedReviews, verifyReceipt } from "../../../../packages/client/src/index.ts";
 import { action, avatar, ckb, copyButton, download, h, icon, left, lines, message, plural, sheet, short, show, span, stars, track, when } from "../dom.ts";
-import { api, now, payer, store, wallet } from "../env.ts";
+import { api, appAddress, payer, store, payNode } from "../env.ts";
 import { unpack } from "../envelope.ts";
 import type { Page } from "../main.ts";
 
@@ -102,7 +102,7 @@ export const ask: Page = async ([handle, offerId]) => {
   const p = await api.profile(handle);
   const offer = p.offers.find((o) => o.id === Number(offerId));
   if (!offer) throw new Error(`@${handle} doesn't have that offer any more.`);
-  const connected = !!wallet().payRpc;
+  const connected = !!payNode();
   const text = h("textarea", { required: true, maxLength: 4000, placeholder: "Who it's for, what you'd like, anything they should know" }) as HTMLTextAreaElement;
   const err = h("p", { class: "err" });
   const send = h("button", { class: "btn" }, connected ? `Ask and set aside ${ckb(offer.price)}` : "Continue to payment") as HTMLButtonElement;
@@ -198,7 +198,7 @@ export const request: Page = async ([idText], ctx) => {
   function awaiting(v: RequestView): View {
     const err = h("p", { class: "err" });
     const said = h("p", { class: "note", role: "status" });
-    const connected = !!wallet().payRpc;
+    const connected = !!payNode();
     const code = [
       h("div", { class: "code", tabIndex: 0 }, v.invoice),
       h("div", { class: "row" }, copyButton(v.invoice!, "Copy payment code"), v.invoiceExpiresAt ? h("span", { class: "tag" }, `Good for ${left(v.invoiceExpiresAt)}`) : null),
