@@ -13,11 +13,13 @@ import {
   recordMessage, SEALED_BIRTHDAY_BYTES, SEALED_INVITE_BYTES, SEALED_NEXT_NOTICE_BYTES, SEALED_NOTE_BYTES, TEMPLATE_IDS, verifyShowedUp,
 } from "../../../packages/crypto/src/circles.ts";
 import { fromHex, generateX25519, type KeyPair, sign, toHex, verify } from "../../../packages/crypto/src/handover.ts";
+import { point, seatKey } from "../../../packages/crypto/src/draw.ts";
 import { paymentHashOf } from "../../../packages/crypto/src/slots.ts";
 import { type FiberClient, HOLD_AUTO_FAIL_MS, type Hex } from "../../../packages/fiber-rpc/src/index.ts";
 import { type CircleState, moveCircle, movePromise, noteCircle, type PromiseState } from "./circle-engine.ts";
 import { type Db, storeBlob, tx } from "./db.ts";
 import { recordCreated } from "./engine.ts";
+import { JoinDraw, LOCKED_CARD_BYTES } from "./join-draw.ts";
 import { closePool } from "./pool.ts";
 import type { Service } from "./service.ts";
 import { type HubConfig, type RequestRow, UserError } from "./types.ts";
@@ -42,6 +44,7 @@ export interface CircleSettings {
 export const MIN_LOOP = 3;
 export const MAX_MEMBERS = 50;
 export const MAX_DRAW_ATTEMPTS = 3;
+/** How long each turn of the older draw may take. Circles made now draw as people join. */
 export const DRAW_TIMEOUT_MS = 24 * 3600_000;
 const MAX_TIME_SKEW_MS = 2 * 60_000;
 const MAX_NAME = 80;
@@ -246,11 +249,15 @@ export class CircleService {
   /** Where this hub's draw records go, for apps to check them; null when they stay offchain. */
   readonly chain: HatChain | null;
 
+  /** The draw made as people join. */
+  readonly hat: JoinDraw;
+
   constructor(db: Db, fiber: FiberClient, cfg: HubConfig, atRest: AtRest, opts: { requests?: Service; hubKey?: KeyPair; chain?: HatChain | null } = {}) {
     this.db = db;
     this.fiber = fiber;
     this.cfg = cfg;
     this.atRest = atRest;
+    this.hat = new JoinDraw(db, atRest);
     this.requests = opts.requests ?? null;
     this.hubKey = opts.hubKey ?? null;
     this.chain = opts.chain ?? null;
@@ -285,6 +292,7 @@ export class CircleService {
     if (settings.who === "one" && p.honoree.handle === host.handle) throw new UserError("the honoree can't be the host");
     const honoreeCode = settings.who === "one" ? randomBytes(9).toString("base64url") : null;
     const code = randomBytes(9).toString("base64url");
+    const first = settings.who === "loop" ? await this.hat.checkFirst(p.cid, host.ivk, p.draw) : null;
 
     const { circleId, memberId } = tx(this.db, () => {
       const r = this.db.prepare(
@@ -295,6 +303,7 @@ export class CircleService {
       recordCreated(this.db, "circle", circleId, "OPEN", "api", { template: p.template });
       const memberId = this.insertMember(circleId, "member", host, now);
       this.db.prepare("update circles set host_member_id = ? where id = ?").run(memberId, circleId);
+      if (first) this.hat.start(circleId, memberId, first);
       return { circleId, memberId };
     });
     const inv = await this.promiseFor(circleId, memberId, promise, sealBy, now);
@@ -318,6 +327,10 @@ export class CircleService {
     // A record lowers the promise (§4.10.6): the statements are checked before anything is written.
     const record = !honoree && settings.record && p.record != null ? await this.checkRecord(c, m.ik, p.record) : null;
     const share = record && record.olds.length >= settings.record!.min ? (settings.record!.share === "half" ? HALF_SHARE : 0) : FULL_SHARE;
+    if (c.state !== "OPEN" || this.now() >= c.join_by) throw new UserError("sign-ups for this circle have closed", 409);
+    if (this.db.prepare("select 1 from members where circle_id = ? and (handle = ? or ik = ? or ivk = ?)").get(c.id, m.handle, m.ik, m.ivk))
+      throw new UserError("that handle or key is already in this circle", 409);
+    const step = this.hat.row(c.id) ? await this.hat.checkNext(c, m.ivk, p.draw) : null;
     const now = this.now();
     const memberId = tx(this.db, () => {
       const cur = this.circle(cid);
@@ -325,6 +338,7 @@ export class CircleService {
       const live = this.db.prepare("select count(*) n from members where circle_id = ? and state in ('PENDING', 'IN')").get(c.id) as { n: number };
       if (live.n >= MAX_MEMBERS) throw new UserError(`a circle has at most ${MAX_MEMBERS} people`, 409);
       const id = this.insertMember(c.id, honoree ? "honoree" : "member", m, now);
+      if (step) this.hat.add(c.id, id, step);
       if (record) {
         this.db.prepare("update members set record_count = ?, share_bps = ? where id = ?").run(record.olds.length, share, id);
         for (const old of record.olds) {
