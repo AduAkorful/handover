@@ -46,6 +46,8 @@ export const MAX_MEMBERS = 50;
 export const MAX_DRAW_ATTEMPTS = 3;
 /** How long each turn of the older draw may take. Circles made now draw as people join. */
 export const DRAW_TIMEOUT_MS = 24 * 3600_000;
+/** Room between sign-ups and sealing in a loop circle: the record has to reach CKB first. */
+export const DRAW_ROOM_MS = 3600_000;
 const MAX_TIME_SKEW_MS = 2 * 60_000;
 const MAX_NAME = 80;
 const MAX_PROMPT = 2000;
@@ -1590,9 +1592,8 @@ export class CircleService {
     for (const [k, v] of [["joinBy", joinBy], ["sealBy", sealBy], ["opensAt", opensAt]] as const)
       if (!Number.isSafeInteger(v)) throw new UserError(`${k} must be a time in ms`);
     if (joinBy <= now + 60_000) throw new UserError("sign-ups must stay open for at least a minute");
-    // The draw has up to 24 hours between sign-ups closing and sealing closing.
-    const drawRoom = st.who === "loop" ? DRAW_TIMEOUT_MS : 0;
-    if (sealBy < joinBy + drawRoom) throw new UserError(st.who === "loop" ? "sealing must close at least 24 hours after sign-ups" : "sealing can't close before sign-ups");
+    const drawRoom = st.who === "loop" ? DRAW_ROOM_MS : 0;
+    if (sealBy < joinBy + drawRoom) throw new UserError(st.who === "loop" ? "sealing must close at least an hour after sign-ups" : "sealing can't close before sign-ups");
     const gap = st.miss === "backup" ? 24 * HOUR : HOUR;
     if (opensAt < sealBy + gap) throw new UserError(`the opening must be at least ${gap / HOUR} hour${gap > HOUR ? "s" : ""} after sealing closes`);
     if (promise > 0n && promiseHoldMs(this.cfg, sealBy, now) > this.cfg.maxFinalExpiryDeltaMs)
