@@ -8,6 +8,7 @@ import { circlePage } from "./pages/circle.ts";
 import { home } from "./pages/home.ts";
 import { join } from "./pages/join.ts";
 import { money } from "./pages/money.ts";
+import { proof } from "./pages/proof.ts";
 import { settings } from "./pages/settings.ts";
 import { invitePage, start } from "./pages/start.ts";
 import { studio } from "./pages/studio.ts";
@@ -32,6 +33,7 @@ const routes: [RegExp, Page, string][] = [
   [/^\/c\/([A-Za-z0-9_-]+)(?:\/(0x[0-9a-f]{64}))?$/, join, "home"],
   [new RegExp(`^/circle/${HEX}(?:\\?(.*))?$`), circlePage, "home"],
   [/^\/money$/, money, "money"],
+  [/^\/proof(?:\/([A-Za-z0-9_-]+))?$/, proof, "money"],
   [/^\/settings$/, settings, "settings"],
   [/^\/makers$/, studio, "makers"],
   [/^\/studio$/, studio, "makers"],
