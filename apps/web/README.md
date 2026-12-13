@@ -234,13 +234,19 @@ and the page not updating in a background tab.
 
 ## Known gaps
 
+- **The draw waits for everyone's browser.** After sign-ups close, each member's app has to take its
+  turn within 24 hours or they're dropped; if it's the host, the circle ends.
 - **Payouts to makers who aren't the hub's direct peers.** After a failed payment fnn avoids
   that channel for up to about 13 hours. The hub clears this with a probe for a direct peer
   (`experiments/e12`); for anyone further away it gives up after three quick tries.
-- The dev server wipes everything on restart (see above).
-- After a lot of skipping ahead, chip-ins are refused ("too late to join this pool"):
-  payments run on real time, so the circle's dates end up too far off. Restart the dev
-  server to reset the clock.
+- After a lot of skipping ahead, chip-ins and commissions are refused: payments run on real
+  time, so the circle's dates end up too far off. Start the dev server with `--fresh`.
+- **Getting ready to be paid is slow and repeats.** Once a payment has used up the room, the next
+  one needs another connection: two to four minutes and about 100 CKB more locked on each side,
+  until the maker spends some or disconnects (`experiments/e14`).
+- **Clearing the browser's data loses the money in a connected wallet.** There is no recovery yet.
+- A promise must fit in one top-up: two of 50 and 20 can't make one of 60.
+- The wallet works on testnet only, and only with this hub.
 - Only you and whoever made yours are named in an opened loop. Your device learns who made
   yours, never the rest of the loop.
 - Keys are stored unprotected in IndexedDB (passkey protection is planned).
