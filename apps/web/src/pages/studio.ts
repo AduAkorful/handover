@@ -3,9 +3,11 @@
 import { Deliverer, type DelivererSecrets, type InboxItem, KEYS, onCallCards, takeBackupOnCall } from "../../../../packages/client/src/index.ts";
 import { cardPicture } from "../ring.ts";
 import { qrButton } from "../share.ts";
-import { action, avatar, ckb, copyButton, download, h, isImage, left, message, parseCkb, plural, sheet, span } from "../dom.ts";
-import { api, CURRENCY, invoicer, now, store, wallet } from "../env.ts";
-import { pack } from "../envelope.ts";
+import { action, avatar, ckb, copyButton, dayTime, download, h, isImage, left, message, parseCkb, plural, sheet, span } from "../dom.ts";
+import { api, appAddress, CURRENCY, invoicer, now, store, payoutNode } from "../env.ts";
+import { connection, walletPubkey } from "../wallet.ts";
+import { payReady } from "./connect.ts";
+import { pack, TEXT_DELIVERY } from "../envelope.ts";
 import type { Ctx, Page } from "../main.ts";
 
 const MAX_PREVIEW = 60 * 1024;
@@ -42,7 +44,7 @@ export const studio: Page = async (_, ctx) => {
       h("div", { class: "who" }, avatar(handle), h("p", { class: "eyebrow" }, `@${handle}`)),
       h("h1", null, inbox.length ? [plural(inbox.length, "request"), " ", h("em", null, "waiting on you.")] : ["All ", h("em", null, "caught up.")]),
       h("div", { class: "row" }, h("a", { class: "mono small wrap", href: `#/@${handle}` }, link.replace(/^https?:\/\//, "")), copyButton(link, "Copy your link"), qrButton({ link, title: `@${handle}`, text: "" })),
-      wallet().payoutRpc ? null : h("p", { class: "note" }, "Payouts aren't set up yet. ", h("a", { href: "#/settings" }, "Set them up"), " before you deliver."),
+      connection() ? payReady(ctx.cleanup, (k) => d.nameWallet(k)) : payoutNode() ? null : h("p", { class: "note" }, h("span", null, "Connect your wallet before you deliver, so there's somewhere to pay you. The button is at the top.")),
     ),
     h("div", { class: "cgrid" }, h("div", { class: "col2" },
     ...inbox.map((item) => inboxItem(d, item, ctx)),
@@ -98,7 +100,10 @@ function inboxItem(d: Deliverer, { request: r, text: sealedText, error, backup, 
     if (!f && !words.value.trim()) throw new Error("Write something or attach a file first.");
     const data = f
       ? pack({ name: f.name, mime: f.type || "application/octet-stream", data: new Uint8Array(await f.arrayBuffer()) })
-      : pack({ name: "delivery.txt", mime: "text/plain", data: te.encode(words.value) });
+      : pack({ name: TEXT_DELIVERY, mime: "text/plain", data: te.encode(words.value) });
+    // Everything owed counts, not just this piece: without room the payment fails and the buyer is refunded.
+    if (connection() && BigInt((await d.nameWallet(await walletPubkey())).short) > 0n)
+      throw new Error("Your wallet doesn't have room for this payment yet. Get it ready at the top of this page, then deliver.");
     let preview;
     if (teaser.value.trim()) preview = { mime: "text/plain", data: te.encode(teaser.value.trim()) };
     else if (f && isImage(f.type) && blur.checked) preview = { mime: "image/jpeg", data: await blurred(f) };
