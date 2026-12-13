@@ -17,14 +17,17 @@ import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createFiberClient } from "../../../packages/fiber-rpc/src/index.ts";
-import { createApi } from "../../backend/src/api.ts";
+import { build as esbuild } from "esbuild";
+import { createChannelDesk, createFiberClient, httpCall } from "../../../packages/fiber-rpc/src/index.ts";
+import { createApi, hubNode } from "../../backend/src/api.ts";
 import { CircleDriver } from "../../backend/src/circle-driver.ts";
 import { AtRest, CircleService } from "../../backend/src/circles.ts";
 import { openDb } from "../../backend/src/db.ts";
 import { Driver } from "../../backend/src/driver.ts";
 import { ckbHatWriter, offchainHatWriter } from "../../backend/src/hat.ts";
 import { loadAtRestKey, loadCkbKey, loadHubKey } from "../../backend/src/keys.ts";
+import { openNodeDoor } from "../../backend/src/node-door.ts";
+import { ckbBalance, Rooms } from "../../backend/src/rooms.ts";
 import { Service } from "../../backend/src/service.ts";
 import { DEFAULT_CONFIG } from "../../backend/src/types.ts";
 
@@ -38,7 +41,8 @@ const dir = path.join(tmpdir(), `handover-web-${PORT}`);
 if (process.argv.includes("--fresh")) rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 const log = { info() {}, error: (m: string, d?: object) => console.error("[backend]", m, JSON.stringify(d)) };
-const hub = createFiberClient(process.env.HUB_RPC ?? "http://127.0.0.1:8341");
+const HUB_RPC = process.env.HUB_RPC ?? "http://127.0.0.1:8341";
+const hub = createFiberClient(HUB_RPC);
 const cfg = { ...DEFAULT_CONFIG, blobDir: path.join(dir, "blobs") };
 const svc = new Service(openDb(path.join(dir, "web.db")), hub, cfg);
 const driver = new Driver(svc.db, hub, cfg, log);
@@ -71,7 +75,14 @@ circles.now = () => Date.now() + offset;
 const circleDriver = new CircleDriver(circles, hat, log);
 circleDriver.start();
 
-const backend = createApi(svc, log, circles).listen(0, "127.0.0.1");
+const node = hubNode(process.env.HUB_NODE_AT ?? "/ip4/127.0.0.1/tcp/8241/ws", (await httpCall(HUB_RPC)("node_info")).pubkey);
+const desk = createChannelDesk(httpCall(HUB_RPC));
+const rooms = new Rooms(svc, circles, desk, ckbBalance(process.env.CKB_RPC ?? "https://testnet.ckbapp.dev/", desk), { ...log, info: (m, d) => console.log("[rooms]", m, JSON.stringify(d ?? {})) });
+if (PORT === 8500) rooms.start(); // one desk answers for the hub's node, even with a second dev server up
+/** The public address, while share.ts has one open. */
+const SITE = path.join(dir, "site");
+const site = () => (existsSync(SITE) ? readFileSync(SITE, "utf8").trim() || null : null);
+const backend = createApi(svc, log, circles, node, rooms, site).listen(0, "127.0.0.1");
 await new Promise((r) => backend.once("listening", r));
 const backendPort = (backend.address() as { port: number }).port;
 
