@@ -228,7 +228,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
   paint();
   return [
     h("a", { class: "back", href: "#/new" }, icon("back"), "Templates"),
-    h("div", { class: "page-head", style: "margin-top:4px" }, h("h1", null, `Set up your ${t.name.toLowerCase()}`)),
+    h("div", { class: "page-head", style: "margin-top:4px" }, h("h1", null, t.id === "own" ? "Set up your circle" : `Set up your ${t.name.toLowerCase()}`)),
     h("div", { class: "setup" }, body, h("aside", { class: "card spv", "aria-label": "Preview" }, stage, sum), h("div", { class: "create" }, err, create)),
   ];
 }
