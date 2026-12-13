@@ -12,7 +12,8 @@ import { connection, walletNode, walletStatus, walletUp } from "./wallet.ts";
 
 export const api = createApi(location.origin + "/api");
 export const store = new IndexedDbStore();
-export const isLocal = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname) || location.hostname.endsWith(".localhost");
+/** `shared.localhost` stands in for a public address, to try one on this computer (dev/server.ts). */
+export const isLocal = location.hostname !== "shared.localhost" && (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname) || location.hostname.endsWith(".localhost"));
 export const CURRENCY: Currency = "Fibt";
 
 /** This computer's test nodes, which the test version uses until a wallet is connected. */
@@ -87,19 +88,30 @@ export const setMyName = (n: string) => localStorage.setItem(NAME_KEY, n);
 export const HANDLE = /^[a-z0-9_]{2,24}$/;
 export const toHandle = (s: string) => s.trim().toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, "").slice(0, 24);
 
-// ---------- the test clock ----------
-// On this computer the dev server can move the circles' clock forward to the next stage
-// (a circle's dates are days apart by rule). Signed actions carry the time, so the app
-// reads the same clock. Anywhere else the offset stays 0.
+// ---------- the hub's clock and address ----------
+// Signed actions carry the time and the hub refuses any more than 2 minutes off, so a phone
+// whose clock is wrong follows the hub's. On this computer the dev server can move the circles'
+// clock forward to the next stage (their dates are days apart by rule), and the same reading
+// keeps up with it.
 
+/** Closer than this, the device's own clock is right. */
+const CLOCK_SLACK_MS = 5000;
 let offset = 0;
+/** The built app knows its own main address (build.ts). A preview of it can ask visitors to sign in, so links never use that one. */
+const built = document.querySelector<HTMLMetaElement>('meta[name="handover-site"]')?.content ?? null;
+let site = built;
 export const now = () => Date.now() + offset;
-export const testClockOffset = () => offset;
-export async function syncClock() {
-  if (!isLocal) return;
-  try {
-    offset = (await (await fetch("/dev/clock")).json()).offset ?? 0;
-  } catch { /* no dev server: real time */ }
+/** Where invited people open the app: the hub's public address, or the one this page is at. */
+export const appAddress = () => site ?? `${location.origin}${location.pathname}`;
+/** Whether a link made here opens anywhere but on this computer. */
+export const linksTravel = () => !isLocal || site !== null;
+export async function syncHub() {
+  const sent = Date.now();
+  const hub = await api.hub().catch(() => null); // unreachable: keep what we had
+  if (!hub) return;
+  site = hub.site ?? built;
+  const off = Math.round(hub.now - (sent + Date.now()) / 2);
+  if (Math.abs(off - offset) > CLOCK_SLACK_MS) offset = Math.abs(off) > CLOCK_SLACK_MS ? off : 0;
 }
 export async function skipTo(to: number) {
   const r = await fetch("/dev/clock", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to }) });
