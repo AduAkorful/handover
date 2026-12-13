@@ -80,7 +80,9 @@ export function tickAll(): Promise<void> {
     } finally {
       running = null;
     }
-    if (changed) for (const fn of listeners) fn();
+    // A copy: a page that redraws itself here signs up again at once, and a Set being looped
+    // over would visit the new entry too, for ever.
+    if (changed) for (const fn of [...listeners]) fn();
   })();
   return running;
 }
