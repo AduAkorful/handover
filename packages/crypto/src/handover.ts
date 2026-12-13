@@ -62,6 +62,8 @@ export const DOMAIN = {
   subEnd: "delivered/v1/sub-end",
   marginKey: "delivered/v1/sub-margin-key",
   subMargin: "delivered/v1/sub-margin",
+  wallet: "delivered/v1/wallet",
+  maker: "delivered/v1/maker",
 } as const;
 
 // ---------- encoding ----------
@@ -401,6 +403,17 @@ export async function reviewMessage(f: ReviewFields): Promise<Uint8Array> {
     Uint8Array.of(f.rating, f.showPreview ? 1 : 0),
     await sha256(text),
   );
+}
+
+/** Anything else a maker tells the hub to do: `payload` is the exact JSON text sent with it. */
+export async function makerMessage(f: { delivererId: number; action: "offer" | "decline"; payload: string; time: number }): Promise<Uint8Array> {
+  const action = enc.encode(f.action);
+  return concat(enc.encode(DOMAIN.maker), u64be(f.delivererId), Uint8Array.of(action.length), action, await sha256(enc.encode(f.payload)), u64be(f.time));
+}
+
+/** A maker naming the wallet they're paid into, by its node's public key (33 bytes, no 0x). */
+export function walletMessage(f: { pubkey: string; time: number }): Uint8Array {
+  return concat(enc.encode(DOMAIN.wallet), u64be(f.time), fromHex(`0x${f.pubkey}`, 33));
 }
 
 /** A backer asks for their pledge back before delivery starts. Signed with their review key RK. */
