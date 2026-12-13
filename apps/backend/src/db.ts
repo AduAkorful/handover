@@ -260,6 +260,45 @@ create table if not exists gos (
   primary key (circle_id, attempt, member_id)
 );
 
+-- The join-time draw (packages/crypto/src/draw.ts). A loop circle without a row here still uses the
+-- older draw above, which ran after sign-ups closed.
+create table if not exists draws (
+  circle_id    integer primary key references circles(id),
+  circle_pub   text not null,
+  hub_pub      text not null,
+  hub_proof    text not null,
+  -- Set as sign-ups close: the hub's half of every lock, and the same for whoever dropped out.
+  shares       text,
+  dropped      text,
+  shares_proof text,
+  -- Set by the first person to look: the seats in order, where each was in the list, and the card locks.
+  seats        text,
+  kept         text,
+  card_shares  text
+);
+
+-- One per person who joined, in order: their locked entry and the list as they left it.
+create table if not exists draw_steps (
+  circle_id   integer not null references circles(id),
+  at          integer not null,
+  member_id   integer not null unique references members(id),
+  entry       text not null,
+  entry_proof text not null,
+  list        blob not null,
+  proof       text not null,
+  before_hash text not null,
+  after_hash  text not null,
+  sig         text not null,
+  primary key (circle_id, at)
+);
+
+-- Whose piece didn't come, once someone in the circle has worked out which seat was theirs.
+create table if not exists draw_misses (
+  member_id integer primary key references members(id),
+  circle_id integer not null references circles(id),
+  seat      integer not null
+);
+
 create table if not exists cards (
   circle_id integer not null references circles(id),
   member_id integer not null references members(id),
