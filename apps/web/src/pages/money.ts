@@ -43,7 +43,7 @@ export const money: Page = async (_, ctx) => {
   const when = (r: (typeof rows)[number]) => ({
     AWAITING_PAYMENT: "Waiting for you to set it aside", HELD: `Back by itself when sealing closes, ${day(r.v.sealBy)}, if yours is sealed`,
     KEEPING: "Being kept: yours wasn't sealed in time", RETURNING: "Coming back now",
-    RETURNED: "Came back to you", KEPT: "Kept", PAYING_ON: "Paying it on", PAID_ON: r.v.settings.miss === "pot" ? "Went to the group pot" : "Paid a backup maker",
+    RETURNED: "Came back to you", KEPT: "Kept: yours wasn't sealed in time", PAYING_ON: "Paying it on", PAID_ON: r.v.settings.miss === "pot" ? "Went to the group pot" : "Paid a backup maker",
     ABANDONED: "Never set aside",
   } as Record<string, string>)[r.pr.state] ?? r.pr.state;
   const line = (r: (typeof rows)[number]) => h("li", null,
