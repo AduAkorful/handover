@@ -15,6 +15,7 @@ const HOUR = 3600_000, DAY = 24 * HOUR;
 /** Chip in only when the opening is at most 9.5 days away: a pledge is held until then. */
 const CHIP_IN_SPAN = 9.5 * DAY;
 const EXPLORER_TX = "https://testnet.explorer.nervos.org/transaction/";
+const openFolds = new Set<string>();
 const hatResults = new Map<string, HatCheck | string>();
 type Opts = { clean: (fn: () => void) => void; /** Runs each time the circle is checked again, without redrawing the card. */ live: (f: () => Promise<void>) => void; again: () => Promise<void>; lettersFor: string | null };
 
@@ -115,6 +116,12 @@ export async function moreCard(m: Member, v: CircleView, o: Opts): Promise<HTMLE
   if (!boxes.length) return null;
   const folds = boxes.filter((x) => x.classList.contains("fold"));
   if (o.lettersFor) for (const f of folds) if (f.querySelector("summary")?.textContent === "Letters for someone here") (f as HTMLDetailsElement).open = true;
+  // What you had open stays open when the card is rebuilt.
+  for (const f of folds as HTMLDetailsElement[]) {
+    const key = `${m.cid}/${f.querySelector("summary")?.textContent}`;
+    if (openFolds.has(key)) f.open = true;
+    f.addEventListener("toggle", () => { if (f.isConnected) f.open ? openFolds.add(key) : openFolds.delete(key); });
+  }
   return h("div", { class: "card pad extras" }, ...boxes.filter((x) => !folds.includes(x)), folds.length ? h("div", { class: "folds" }, ...folds) : null);
 }
 
