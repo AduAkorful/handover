@@ -88,8 +88,9 @@ export const circlePage: Page = async ([cid, query], ctx) => {
         for (const f of live) await f().catch(() => {});
       }
       const people = peopleCard(m, v);
-      if (force || key !== moreKey) {
-        moreKey = key;
+      const extra = [key, v.runsAgain, v.onCall.join()].join("|");
+      if (force || extra !== moreKey) {
+        moreKey = extra;
         moreLive = [];
         const card = await moreCard(m, v, { clean, again, live: (f) => moreLive.push(f), lettersFor: params.get("letters") });
         more.replaceChildren(...(card ? [card] : []));
@@ -107,7 +108,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
     const you = me(m, v);
     const word = pieceWord(v);
     const err = h("p", { class: "err", role: "alert" });
-    if (v.state === "CANCELLED") return [h("h2", null, "This circle was cancelled"), h("p", { class: "muted" }, "Every promise came back by itself. Nothing was opened.")];
+    if (v.state === "CANCELLED") return [h("h2", null, "This circle was cancelled"), h("p", { class: "muted" }, v.promiseAmount !== "0" ? "Every promise came back by itself. Nothing was opened." : "Nothing was opened.")];
     if (!you || you.state === "LEFT" || you.state === "REMOVED")
       return [h("h2", null, "You're not in this circle any more"), h("p", { class: "muted" }, "If you put down a promise, it came back by itself.")];
     const owed = v.promise && v.state === "OPEN" && ["CREATED", "AWAITING_PAYMENT", "ABANDONED"].includes(v.promise.state) ? v.promise : null;
@@ -241,7 +242,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
       } else {
         out.push(you!.sealed
           ? h("p", { class: "note" }, icon("check"), h("span", null, `Yours is sealed. ${hasPromise ? v.promise!.state === "RETURNED" ? "Your promise is back with you. " : "Your promise is on its way back. " : ""}It opens ${dayTime(v.opensAt)}.`))
-          : h("p", { class: "warn" }, `Sealing closed before yours was sealed. ${v.settings.miss === "backup" ? "Your promise pays a backup maker, so your person still gets something." : v.settings.miss === "pot" ? "Your promise went to the group pot." : ""}`));
+          : h("p", { class: "warn" }, `Sealing closed before yours was sealed. ${v.settings.miss === "backup" ? hasPromise ? "Your promise pays a backup maker, so your person still gets something." : "Someone in the circle can step in and make one for your person." : v.settings.miss === "pot" && hasPromise ? "Your promise went to the group pot." : ""}`));
       }
       if (!letters) {
         const slot = h("div", { style: "display:contents" });
@@ -340,7 +341,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
       const thankable = !p.gift && (p.backup || p.reply || p.from);
       return h("article", { class: "piece gift" },
         h("div", { class: "from" }, p.from?.handle ? avatar(p.from.handle, true) : icon("gift"), h("span", null, who)),
-        shown.name && shown.type !== "application/octet-stream" ? h("h3", null, shown.name) : null,
+        titleOf(shown.name) && shown.type !== "application/octet-stream" ? h("h3", null, shown.name) : null,
         p.hint ? h("p", { class: "small muted", style: "margin:0" }, "On the envelope: ", hintNode(p.hint, clean)) : null,
         pieceBody(shown, clean),
         e2,
@@ -436,7 +437,7 @@ async function ringSpec(m: Member, v: CircleView): Promise<RingSpec> {
     const seats: Seat[] = v.hidden ? Array.from({ length: count }, (_, i) => ({ hidden: true, sealed: i < sealed })) : writers.map(seat);
     return {
       shape: "one", seats: v.state === "OPEN" ? places(seats) : seats, rim: v.state === "OPENED" ? `Opened ${day(v.opensAt)}` : `Opens ${dayTime(v.opensAt)}`, lines: opening ? "all" : "faint", hub: honoreeOf(v),
-      label: opening ? `Everyone wrote to ${honoreeOf(v)}` : `${plural(count, "person")} writing to ${honoreeOf(v)}`,
+      label: `${opening ? "Everyone wrote" : `${plural(count, "person")} writing`} to ${m.role === "honoree" ? "you" : honoreeOf(v)}`,
     };
   }
   if (v.state === "CANCELLED") return { shape: "loop", lines: "none", seats: writers.length ? writers.map(seat) : places([]), center: { big: "Called off" }, label: "" };
@@ -469,7 +470,7 @@ async function ringSpec(m: Member, v: CircleView): Promise<RingSpec> {
 /** The loop once open: you, and the name of whoever made yours (when names are shown). */
 function openedRing(m: Member, v: CircleView, pieces: OpenedPiece[], drawIn: boolean): RingSpec {
   if (v.settings.who === "one")
-    return { shape: "one", seats: v.hidden ? Array.from({ length: v.hidden.writers }, () => ({ hidden: true })) : inCircle(v).filter((x) => x.role === "member").map((x) => ({ name: x.handle, you: x.id === m.memberId })), lines: "all", hub: honoreeOf(v), rim: `Opened ${day(v.opensAt)}`, drawIn, label: `Everyone wrote to ${honoreeOf(v)}` };
+    return { shape: "one", seats: v.hidden ? Array.from({ length: v.hidden.writers }, () => ({ hidden: true })) : inCircle(v).filter((x) => x.role === "member").map((x) => ({ name: x.handle, you: x.id === m.memberId })), lines: "all", hub: honoreeOf(v), rim: `Opened ${day(v.opensAt)}`, drawIn, label: `Everyone wrote to ${m.role === "honoree" ? "you" : honoreeOf(v)}` };
   const hat = hats.get(m.cid);
   const n = hat?.lock.finalList.length ?? inCircle(v).length;
   const mySeat = hat?.seat ?? -1;
