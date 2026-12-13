@@ -1,8 +1,9 @@
 // This device's circles: loaded once, ticked every 5 s while the app is open (the draw needs
 // every phone to take its turn), and announced to whichever page is showing when they change.
-import { ApiError, CIRCLE_KEYS, type CircleSettingsView, type CircleView, Deliverer, Member } from "../../../packages/client/src/index.ts";
-import { ckb, dayTime, message } from "./dom.ts";
-import { api, CURRENCY, invoicer, memberOpts, payer, store, syncClock } from "./env.ts";
+import { ApiError, CIRCLE_KEYS, type CircleSettingsView, type CircleView, Deliverer, Member, type ShowedUpStatement } from "../../../packages/client/src/index.ts";
+import type { TEMPLATE_IDS } from "../../../packages/crypto/src/circles.ts";
+import { ckb, dayTime, message, toast } from "./dom.ts";
+import { api, CURRENCY, invoicer, memberOpts, NeedsRoom, payer, store, syncHub } from "./env.ts";
 
 const members = new Map<string, Promise<Member>>();
 const views = new Map<string, CircleView>();
@@ -54,7 +55,7 @@ export function tickAll(): Promise<void> {
   running ??= (async () => {
     let changed = false;
     try {
-      await syncClock();
+      await syncHub();
       for (const cid of await myCids()) {
         if (gone.has(cid)) continue;
         try {
@@ -62,7 +63,7 @@ export function tickAll(): Promise<void> {
           // A step this device owes can fail (a payment, say) while the circle moves on: show
           // where the circle is either way, and keep the step's error to retry next time.
           let stepError: unknown = null;
-          if (views.get(cid)?.state !== "CANCELLED") await m.tick().catch((e) => { stepError = e; });
+          if (views.get(cid)?.state !== "CANCELLED") await m.tick().catch((e) => { if (!(e instanceof NeedsRoom)) stepError = e; }); // the page asks for room itself
           const v = await m.view();
           views.set(cid, v);
           const sig = JSON.stringify(v);
@@ -100,7 +101,7 @@ export async function forget(cid: string) {
 
 // ---------- what circles are ----------
 
-export type TemplateId = "exchange" | "gifts" | "feedback" | "letters" | "own";
+export type TemplateId = (typeof TEMPLATE_IDS)[number];
 type Settings = Omit<CircleSettingsView, "honoree">;
 export interface Template { id: TemplateId; name: string; line: string; placeholder: string; promise: number; settings: Settings }
 
