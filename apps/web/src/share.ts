@@ -17,6 +17,13 @@ export interface Share {
   note?: Kid;
 }
 
+/** The mark from logo.svg, in its own 64-unit square. */
+const logo = () => [
+  ...[[32, 32, 26], [16, 18, 10], [47, 15, 9], [52, 42, 9], [25, 52, 9]].map(([cx, cy, r]) => s("circle", { cx, cy, r, fill: "#B01C33" })),
+  s("circle", { cx: 32, cy: 32, r: 20.5, fill: "#C42A43" }),
+  s("path", { fill: "#FFF3EE", d: "M19 20h11v2.5h-2.6v19H30V44H19v-2.5h2.6v-19H19zM34 20h11v2.5h-2.6v19H45V44H34v-2.5h2.6v-19H34zM26 34c4-6 8 2 12.5-4v3.5c-4.5 6-8.5-2-12.5 4z" }),
+];
+
 /** The QR code as a postage stamp: wine on white in both themes, so any camera can read it. */
 export function stamp(link: string, label: string) {
   const q = qr(link), n = q.size, quiet = 4, edge = 2.6, W = n + (quiet + edge) * 2, o = quiet + edge;
@@ -36,9 +43,7 @@ export function stamp(link: string, label: string) {
   return s("svg", { class: "stamp-qr", viewBox: `0 0 ${W} ${W}`, role: "img", "aria-label": label },
     s("path", { d: `M0 0${side(1, 0)}${side(0, 1)}${side(-1, 0)}${side(0, -1)}z`, fill: "#fff" }),
     s("path", { d, fill: "#2A0B14", "shape-rendering": "crispEdges" }),
-    s("circle", { cx: c, cy: c, r: sr, fill: "#B3122E" }),
-    s("circle", { cx: c, cy: c, r: sr * .42, fill: "none", stroke: "#fff", "stroke-width": sr * .16 }),
-    s("path", { d: [[0, -1], [0, 1], [-1, 0], [1, 0]].map(([x, y]) => `M${c + x * sr * .56} ${c + y * sr * .56}L${c + x * sr * .78} ${c + y * sr * .78}`).join(""), stroke: "#fff", "stroke-width": sr * .16, "stroke-linecap": "round" }));
+    s("g", { transform: `translate(${c - sr} ${c - sr}) scale(${sr / 32})` }, ...logo()));
 }
 
 async function copy(text: string, said: string) {
