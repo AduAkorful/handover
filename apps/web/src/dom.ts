@@ -150,6 +150,7 @@ const ICONS: Record<string, [string, Record<string, string | number>][]> = {
   lock: [["rect", { x: 5, y: 11, width: 14, height: 9, rx: 2 }], ["path", { d: "M8 11V8a4 4 0 0 1 8 0v3" }]],
   coin: [["circle", { cx: 12, cy: 12, r: 8 }], ["path", { d: "M12 8v8M9.5 10.5h4a1.5 1.5 0 0 1 0 3h-3a1.5 1.5 0 0 0 0 3h4" }]],
   ring: [["circle", { cx: 12, cy: 12, r: 7 }], ["circle", { cx: 12, cy: 5, r: 2, fill: "currentColor" }], ["circle", { cx: 18, cy: 15, r: 2, fill: "currentColor" }], ["circle", { cx: 6, cy: 15, r: 2, fill: "currentColor" }]],
+  wallet: [["path", { d: "M18 8V6a1 1 0 0 0-1-1H6a2 2 0 0 0 0 4h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2V7" }], ["path", { d: "M16 14h.01" }]],
   plus: [["path", { d: "M12 5v14M5 12h14" }]],
   eye: [["path", { d: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" }], ["circle", { cx: 12, cy: 12, r: 3 }]],
   clock: [["circle", { cx: 12, cy: 12, r: 8 }], ["path", { d: "M12 8v4l3 2" }]],
