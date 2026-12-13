@@ -22,6 +22,9 @@ export interface HubConfig {
   subcontractHoldMs: number;
   /** Extra hold a single request asks for, so it can still be handed to a subcontractor near its deadline. */
   subcontractReserveMs: number;
+  /** Room to be paid: the most the hub puts into one connection beyond its own reserve, and into all of them. */
+  maxRoomEach: bigint;
+  maxRoomAll: bigint;
   maxPayoutAttempts: number;
   payoutTimeoutSec: number;
   pollMs: number;
@@ -50,6 +53,8 @@ export const DEFAULT_CONFIG: Omit<HubConfig, "blobDir"> = {
   // Added to a single request's hold floor, so at the deadline the hold still covers a
   // subcontractor's payout: 19 h 40 min needed − (10 h 20 min + 1 h slack) = 8 h 20 min, rounded up.
   subcontractReserveMs: 9 * 3600_000,
+  maxRoomEach: 1_000n * 100_000_000n,
+  maxRoomAll: 10_000n * 100_000_000n,
   maxPayoutAttempts: 3,
   payoutTimeoutSec: 60,
   pollMs: 1000,
