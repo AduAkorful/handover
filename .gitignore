@@ -1,5 +1,7 @@
 # Research and planning docs stay local
 plans/
+/deliverables/
+/research/
 
 # Downloaded binaries and local node state
 infra/local/bin/
