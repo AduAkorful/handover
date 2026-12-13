@@ -117,8 +117,9 @@ The app needs three Fiber nodes on your computer, connected to CKB testnet.
    npm run web:dev
    ```
 
-The app starts empty every time. The [demo walkthrough](docs/demo-walkthrough.md) runs a
-whole circle with four people in four tabs, and a test button skips ahead to the next date.
+Circles are kept between restarts; `npm run web:dev -- --fresh` starts over. The
+[demo walkthrough](docs/demo-walkthrough.md) runs a whole circle with four people in four
+tabs, and a test button skips ahead to the next date.
 
 By default the dev server keeps the draw record off the chain. To write it to CKB testnet,
 start it with `HAT=ckb-testnet` and a funded key in `apps/backend/data/ckb.key`.
