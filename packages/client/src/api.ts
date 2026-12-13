@@ -11,6 +11,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Shannons. `short`: the part of `owed` the wallet has no room for yet; `able`: the hub can make that room. */
+export interface RoomView { owed: string; short: string; able: boolean }
+
 export interface Offer {
   id: number;
   title: string;
@@ -304,7 +307,8 @@ export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.
     },
     receipt: (id: number, paymentHash?: Hex) => get<Receipt>(`/requests/${id}/receipt${paymentHash ? `?hash=${paymentHash}` : ""}`),
     review: (id: number, b: ReviewBody) => post<Receipt>(`/requests/${id}/review`, b),
-    hub: () => get<{ publicKey: Hex | null; chain: { network: "testnet"; address: string; lock: RecordLock } | null }>("/hub"),
+    /** `site`: where people open the app, if not only on the hub's own computer. `now`: the hub's clock. */
+    hub: () => get<{ site: string | null; now: number; publicKey: Hex | null; chain: { network: "testnet"; address: string; lock: RecordLock } | null; node: { pubkey: string; address: string } | null }>("/hub"),
     onCallFor: (delivererId: number) =>
       get<(WaitingView & { cid: Hex; name: string; sealBy: number; opensAt: number; sealedKey: string })[]>(`/deliverers/${delivererId}/on-call`),
     circles: {
@@ -343,6 +347,7 @@ export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.
         post<{ requestId: number; slot: number; paymentHash: Hex; deliveryDeadline: number; backupKey: Hex }>(`/circles/${cid}/waiting/${waitingId}/take`, b),
       waitingPayout: (cid: string, b: SignedBody) => post<{ payoutId: number; amount: string }>(`/circles/${cid}/waiting-payout`, b),
       pot: (cid: string, b: SignedBody) => post<{ payoutId: number; amount: string }>(`/circles/${cid}/pot`, b),
+      nameWallet: (cid: string, b: SignedBody) => post<RoomView>(`/circles/${cid}/wallet`, b),
       potView: (cid: string) => get<{ amount: string; kept: number; payout: { state: string; amount: string } | null }>(`/circles/${cid}/pot`),
       addOnCall: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/on-call`, b),
       removeOnCall: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/on-call/remove`, b),

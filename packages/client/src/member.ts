@@ -323,6 +323,11 @@ export class Member {
     return this.api.circles.me(this.cid, await this.signed("mine", {}));
   }
 
+  /** Tell the hub which wallet to pay, by its node's public key. */
+  async nameWallet(pubkey: string) {
+    return this.api.circles.nameWallet(this.cid, await this.signed("wallet", { pubkey }));
+  }
+
   leave() {
     return this.signed("leave", {}).then((b) => this.api.circles.leave(this.cid, b));
   }
