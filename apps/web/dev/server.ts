@@ -8,8 +8,10 @@
 // back) to a circle's next stage. Fiber still runs in real time, as in experiments e10 and e11.
 //
 //   node apps/web/dev/server.ts      then open http://127.0.0.1:8500/ (the app) or /apps/web/dev/harness.html
+//   --fresh                          start over; otherwise circles and the clock are kept between runs
+//   node apps/web/dev/share.ts       gives the app a public https address for a while, so invite links open on phones
 //   HAT=ckb-testnet                  write draw records to CKB testnet with apps/backend/data/ckb.key
-import { createReadStream, existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
@@ -32,7 +34,9 @@ const PORT = Number(process.env.PORT ?? 8500);
 const NODES: Record<string, number> = { buyer: 8340, deliverer: 8342 };
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
-const dir = mkdtempSync(path.join(tmpdir(), "handover-web-"));
+const dir = path.join(tmpdir(), `handover-web-${PORT}`);
+if (process.argv.includes("--fresh")) rmSync(dir, { recursive: true, force: true });
+mkdirSync(dir, { recursive: true, mode: 0o700 });
 const log = { info() {}, error: (m: string, d?: object) => console.error("[backend]", m, JSON.stringify(d)) };
 const hub = createFiberClient(process.env.HUB_RPC ?? "http://127.0.0.1:8341");
 const cfg = { ...DEFAULT_CONFIG, blobDir: path.join(dir, "blobs") };
@@ -49,10 +53,20 @@ const hat = hatMode === "ckb-testnet"
     log: { info: (m, d) => console.log("[hat]", m, JSON.stringify(d ?? {})), error: log.error },
   })
   : offchainHatWriter(log);
-const circles = new CircleService(svc.db, hub, cfg, new AtRest(loadAtRestKey(path.join(dir, "at-rest.key"))), {
+const CLOCK = path.join(dir, "clock");
+let offset = existsSync(CLOCK) ? Number(readFileSync(CLOCK, "utf8")) || 0 : 0;
+/** The hub as the circles see it: when a link lapses and how long a payment is held are told on the test clock, like their dates. */
+const onTestClock: typeof hub = {
+  ...hub,
+  newHoldInvoice: async (p) => {
+    const r = await hub.newHoldInvoice(p);
+    return { ...r, invoice: { ...r.invoice, timestampMs: r.invoice.timestampMs + offset } };
+  },
+  listChannels: async () => (await hub.listChannels()).map((c) => ({ ...c, pendingTlcs: c.pendingTlcs.map((t) => ({ ...t, expiryMs: t.expiryMs + offset })) })),
+};
+const circles = new CircleService(svc.db, onTestClock, cfg, new AtRest(loadAtRestKey(path.join(dir, "at-rest.key"))), {
   requests: svc, hubKey: await loadHubKey(path.join(dir, "hub-key.json")), chain: hat.chain,
 });
-let offset = 0;
 circles.now = () => Date.now() + offset;
 const circleDriver = new CircleDriver(circles, hat, log);
 circleDriver.start();
@@ -78,7 +92,10 @@ function clock(req: import("node:http").IncomingMessage, res: import("node:http"
   req.on("data", (c) => (body += c));
   req.on("end", async () => {
     const to = Number(JSON.parse(body || "{}").to);
-    if (Number.isSafeInteger(to)) offset = Math.max(offset, to - Date.now());
+    if (Number.isSafeInteger(to)) {
+      offset = Math.max(offset, to - Date.now());
+      writeFileSync(CLOCK, String(offset));
+    }
     await circleDriver.tick().catch((e) => log.error("tick after clock move", { error: String(e) }));
     reply();
   });
