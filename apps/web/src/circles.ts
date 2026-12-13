@@ -49,6 +49,22 @@ export function onChange(fn: () => void) {
   return () => void listeners.delete(fn);
 }
 
+// A copy: a page that redraws itself here signs up again at once, and a Set being looped
+// over would visit the new entry too, for ever.
+const announce = () => { for (const fn of [...listeners]) fn(); };
+
+/** Reads a circle again. True if anything about it changed. */
+async function read(m: Member): Promise<boolean> {
+  const v = await m.view(), sig = JSON.stringify(v);
+  views.set(m.cid, v);
+  if (sig === sigs.get(m.cid)) return false;
+  sigs.set(m.cid, sig);
+  return true;
+}
+
+/** Checking a big draw for the first time takes seconds: past this, pages hear where the circle is without waiting for it. */
+const SLOW = 500;
+
 let running: Promise<void> | null = null;
 /** Does what this device owes each circle, then reads each one again. Runs one at a time. */
 export function tickAll(): Promise<void> {
@@ -63,11 +79,13 @@ export function tickAll(): Promise<void> {
           // A step this device owes can fail (a payment, say) while the circle moves on: show
           // where the circle is either way, and keep the step's error to retry next time.
           let stepError: unknown = null;
-          if (views.get(cid)?.state !== "CANCELLED") await m.tick().catch((e) => { if (!(e instanceof NeedsRoom)) stepError = e; }); // the page asks for room itself
-          const v = await m.view();
-          views.set(cid, v);
-          const sig = JSON.stringify(v);
-          if (sig !== sigs.get(cid)) { sigs.set(cid, sig); changed = true; }
+          if (views.get(cid)?.state !== "CANCELLED") {
+            const step = m.tick().then(() => {}, (e) => { if (!(e instanceof NeedsRoom)) stepError = e; }); // the page asks for room itself
+            const slow = await Promise.race([step.then(() => false), new Promise<boolean>((r) => setTimeout(() => r(true), SLOW))]);
+            if (slow && (await read(m).catch(() => false))) announce();
+            await step;
+          }
+          if (await read(m)) changed = true;
           if (stepError) throw stepError;
           if (errors.delete(cid)) changed = true;
         } catch (e) {
@@ -80,9 +98,7 @@ export function tickAll(): Promise<void> {
     } finally {
       running = null;
     }
-    // A copy: a page that redraws itself here signs up again at once, and a Set being looped
-    // over would visit the new entry too, for ever.
-    if (changed) for (const fn of [...listeners]) fn();
+    if (changed) announce();
   })();
   return running;
 }
