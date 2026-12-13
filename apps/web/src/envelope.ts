@@ -32,3 +32,7 @@ export function unpack(b: Uint8Array): Work {
     return { name: "delivery.bin", mime: "application/octet-stream", data: b };
   }
 }
+
+/** What a maker's written delivery is called inside; nobody chose it, so it isn't shown as a title. */
+export const TEXT_DELIVERY = "delivery.txt";
+export const titleOf = (name?: string) => (name === TEXT_DELIVERY ? undefined : name);
