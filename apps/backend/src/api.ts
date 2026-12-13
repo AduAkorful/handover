@@ -127,6 +127,7 @@ export function createApi(svc: Service, log: Logger, circles?: CircleService) {
   ];
 
   return createServer(async (req, res) => {
+    if (!URL.canParse(req.url ?? "/", "http://localhost")) return send(res, 400, { error: "bad address" });
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
       // Sealed bodies are public by design: none opens before the opening key is released.
