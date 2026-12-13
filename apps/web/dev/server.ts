@@ -1,4 +1,4 @@
-// Dev server for the web app, no dependencies: serves the repo's TypeScript to the browser
+// Dev server for the web app: serves the repo's TypeScript to the browser
 // with types stripped (node:module stripTypeScriptTypes), runs the backend in-process
 // against the hub node, and forwards /rpc/buyer and /rpc/deliverer to the local testnet
 // nodes so a page can play both sides. Localhost only; not for deployment.
@@ -35,7 +35,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const SERVED = ["apps/web", "packages"].map((d) => path.join(ROOT, d) + path.sep);
 const PORT = Number(process.env.PORT ?? 8500);
 const NODES: Record<string, number> = { buyer: 8340, deliverer: 8342 };
-const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
+const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".mjs": "text/javascript", ".wasm": "application/wasm" };
 
 const dir = path.join(tmpdir(), `handover-web-${PORT}`);
 if (process.argv.includes("--fresh")) rmSync(dir, { recursive: true, force: true });
@@ -91,7 +91,7 @@ function forward(req: import("node:http").IncomingMessage, res: import("node:htt
     res.writeHead(r.statusCode ?? 502, { "content-type": r.headers["content-type"] ?? "application/octet-stream" });
     r.pipe(res);
   });
-  out.on("error", (e) => { res.writeHead(502); res.end(String(e)); });
+  out.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end(); });
   req.pipe(out);
 }
 
@@ -112,15 +112,70 @@ function clock(req: import("node:http").IncomingMessage, res: import("node:http"
   });
 }
 
-createServer((req, res) => {
-  const url = new URL(req.url ?? "/", "http://localhost");
-  if (url.pathname === "/dev/clock") return clock(req, res);
-  if (url.pathname.startsWith("/api/")) return forward(req, res, backendPort, url.pathname.slice(4) + url.search);
-  const rpc = url.pathname.match(/^\/rpc\/(buyer|deliverer)$/);
-  if (rpc) return forward(req, res, NODES[rpc[1]], "/");
+/** Packages the page loads by name, and nothing else from node_modules. */
+const FIBER_JS = path.join(ROOT, "node_modules/@nervosnetwork/fiber-js/dist/index.js");
+const CKB_JS = path.join(dir, "ckb.js");
+await esbuild({
+  entryPoints: [path.join(ROOT, "apps/web/vendor/ckb.ts")], outfile: CKB_JS,
+  bundle: true, format: "esm", platform: "browser", minify: true, define: { global: "globalThis" }, logLevel: "warning",
+});
+const VENDOR: Record<string, string> = { "/vendor/fiber.js": FIBER_JS, "/vendor/ckb.js": CKB_JS };
+
+/** Test money for a wallet connected on this computer: POST {to, ckb} sends it from the app's own testnet wallet. */
+const MAX_TEST_CKB = 500;
+async function testHome() {
+  const { ccc } = await import("@ckb-ccc/core");
+  return new ccc.SignerCkbPrivateKey(new ccc.ClientPublicTestnet(), loadCkbKey(path.join(ROOT, "apps/backend/data/ckb.key"))).getRecommendedAddress();
+}
+let funding: Promise<unknown> = Promise.resolve();
+async function testMoney(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) {
+  const reply = (code: number, body: object) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+  if (req.method === "GET") return reply(200, { home: await testHome() });
+  // A page on another site can't send this type without asking first, and it's never told yes.
+  if (req.method !== "POST" || req.headers["content-type"] !== "application/json") return reply(405, { error: "POST JSON" });
+  let body = "";
+  for await (const c of req) body += c;
+  try {
+    const { to, ckb } = JSON.parse(body);
+    if (!Number.isSafeInteger(ckb) || ckb < 61 || ckb > MAX_TEST_CKB) throw new Error(`Between 61 and ${MAX_TEST_CKB} CKB at a time.`);
+    const { ccc } = await import("@ckb-ccc/core");
+    const client = new ccc.ClientPublicTestnet();
+    const signer = new ccc.SignerCkbPrivateKey(client, loadCkbKey(path.join(ROOT, "apps/backend/data/ckb.key")));
+    const { script } = await ccc.Address.fromString(to, client);
+    const { script: home } = await signer.getRecommendedAddressObj();
+    const sent = funding.catch(() => {}).then(async () => {
+      // This wallet's money sits in its last draw-record cell: the change keeps that record.
+      let record = "0x";
+      for await (const cell of client.findCells({ script: home, scriptType: "lock", scriptSearchMode: "exact", withData: true })) if (cell.outputData.length === 66) record = cell.outputData;
+      const tx = ccc.Transaction.from({ outputs: [{ lock: script, capacity: ccc.fixedPointFrom(ckb) }, { lock: home }], outputsData: ["0x", record] });
+      const any = { scriptLenRange: [0, 1] as [number, number], outputDataLenRange: [0, 33] as [number, number] };
+      await tx.completeInputsByCapacity(signer, 0, any);
+      await tx.completeFeeChangeToOutput(signer, 1, undefined, any);
+      const hash = await signer.sendTransaction(tx);
+      await client.waitTransaction(hash, 0, 180_000); // the next one spends this one's change
+      return hash;
+    });
+    funding = sent;
+    reply(200, { txHash: await sent });
+  } catch (e) {
+    log.error("test money", { error: String(e) });
+    reply(400, { error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+type Res = import("node:http").ServerResponse;
+
+/** Pages and scripts. */
+function files(url: URL, res: Res, served: string[]) {
+  // The Fiber node in the page shares memory between its workers, which browsers allow only on an isolated page.
+  // The page for approving a payment is the exception: it has to hear back from JoyID's popup.
+  if (url.pathname !== "/apps/web/approve.html") {
+    res.setHeader("cross-origin-opener-policy", "same-origin");
+    res.setHeader("cross-origin-embedder-policy", "require-corp");
+  }
   if (url.pathname === "/") { res.writeHead(302, { location: "/apps/web/index.html" }); return res.end(); }
-  const file = path.join(ROOT, decodeURIComponent(url.pathname));
-  if (!SERVED.some((d) => file.startsWith(d)) || !existsSync(file) || !statSync(file).isFile()) {
+  const file = VENDOR[url.pathname] ?? path.join(ROOT, decodeURIComponent(url.pathname));
+  if (!(url.pathname in VENDOR || served.some((d) => file.startsWith(d))) || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404);
     return res.end("not found");
   }
@@ -130,4 +185,14 @@ createServer((req, res) => {
   }
   res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
   createReadStream(file).pipe(res);
+}
+
+createServer((req, res) => {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  if (url.pathname === "/dev/money") return void testMoney(req, res);
+  if (url.pathname === "/dev/clock") return clock(req, res);
+  if (url.pathname.startsWith("/api/")) return forward(req, res, backendPort, url.pathname.slice(4) + url.search);
+  const rpc = url.pathname.match(/^\/rpc\/(buyer|deliverer)$/);
+  if (rpc) return forward(req, res, NODES[rpc[1]], "/");
+  files(url, res, SERVED);
 }).listen(PORT, "127.0.0.1", () => console.log(`app http://127.0.0.1:${PORT}/  harness http://127.0.0.1:${PORT}/apps/web/dev/harness.html  (backend data in ${dir}, draw records ${hatMode})`));
