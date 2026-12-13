@@ -13,6 +13,7 @@ export const join: Page = async ([code, circleKey, honoreeCode], ctx) => {
     throw new Error("We can't find that circle. Check the link, or ask whoever sent it for a new one.");
   });
   if ((await myCids()).includes(pub.cid)) {
+    toast("You're already in this circle, so here it is. To join as someone else, open the link on their phone or computer.");
     location.replace(`#/circle/${pub.cid}`);
     return [];
   }
@@ -34,7 +35,7 @@ export const join: Page = async ([code, circleKey, honoreeCode], ctx) => {
     : field("Your name in circles", h("input", {
       class: "in", value: f.you, placeholder: "e.g. kofi", autocomplete: "nickname",
       oninput: (e: Event) => { f.you = (e.target as HTMLInputElement).value; },
-    }), "Lowercase letters, numbers and _. Everyone in the circle sees it.");
+    }), `Lowercase letters, numbers and _. ${s.who === "one" ? s.names === "never" ? `The others writing see it; ${s.honoree} never does.` : `The others writing see it; ${s.honoree} sees it when the letters open.` : "Everyone in the circle sees it."}`);
   const cardField = !honoree && s.who === "loop" && s.ask === "card"
     ? field("Your request card", h("textarea", {
       class: "in", placeholder: "What you'd love, what to avoid, formats you like", style: "min-height:110px",
