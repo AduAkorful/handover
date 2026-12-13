@@ -34,6 +34,9 @@ import {
 const subtle = globalThis.crypto.subtle;
 const enc = new TextEncoder();
 
+/** The kinds of circle. The app offers these and the hub accepts no others. */
+export const TEMPLATE_IDS = ["exchange", "gifts", "feedback", "letters", "own"] as const;
+
 export const CIRCLE_DOMAIN = {
   layer: "circles/v1/layer",
   card: "circles/v1/card",

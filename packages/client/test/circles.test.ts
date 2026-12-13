@@ -261,7 +261,7 @@ test("letters: the honoree joins with their code; writers seal to them; everythi
 test("a device refuses a draw where the hub swapped the shufflers", async () => {
   const api = createApi(base);
   const { member: host, code, circleKey } = await Member.create(api, new MemoryStore(), wallet(), {
-    name: "Gift draw", template: "gift", settings: LOOP, promiseShannons: PROMISE,
+    name: "Gift draw", template: "gifts", settings: LOOP, promiseShannons: PROMISE,
     joinBy: clock + DAY, sealBy: clock + 4 * DAY, opensAt: clock + 6 * DAY, handle: "host",
   }, opts());
   const ms = [host];

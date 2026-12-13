@@ -494,6 +494,11 @@ test("user errors carry a status", async () => {
   await assert.rejects(Promise.resolve().then(() => svc.circle("0x" + "00".repeat(16))), (e: unknown) => e instanceof UserError && e.status === 404);
 });
 
+test("every kind of circle the app offers can be created, and no other", async () => {
+  for (const template of cc.TEMPLATE_IDS) await makeCircle(await person("host"), { template });
+  await assert.rejects(makeCircle(await person("host"), { template: "gift" }), /template must be one of/);
+});
+
 // ---------- over HTTP ----------
 
 test("http: create, the join page, a signed join, and errors as status codes", async () => {

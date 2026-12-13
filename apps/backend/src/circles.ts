@@ -10,7 +10,7 @@ import {
 } from "../../../packages/crypto/src/circles.ts";
 import { findMyTags, publicFromPrivate, type ShowedUp, showedUpMessage } from "../../../packages/crypto/src/circles.ts";
 import {
-  recordMessage, SEALED_BIRTHDAY_BYTES, SEALED_INVITE_BYTES, SEALED_NEXT_NOTICE_BYTES, SEALED_NOTE_BYTES, verifyShowedUp,
+  recordMessage, SEALED_BIRTHDAY_BYTES, SEALED_INVITE_BYTES, SEALED_NEXT_NOTICE_BYTES, SEALED_NOTE_BYTES, TEMPLATE_IDS, verifyShowedUp,
 } from "../../../packages/crypto/src/circles.ts";
 import { fromHex, generateX25519, type KeyPair, sign, toHex, verify } from "../../../packages/crypto/src/handover.ts";
 import { paymentHashOf } from "../../../packages/crypto/src/slots.ts";
@@ -24,8 +24,7 @@ import { type HubConfig, type RequestRow, UserError } from "./types.ts";
 
 // ---------- settings ----------
 
-export const TEMPLATES = ["exchange", "gift", "feedback", "letters", "custom"] as const;
-export type Template = (typeof TEMPLATES)[number];
+export type Template = (typeof TEMPLATE_IDS)[number];
 
 export interface CircleSettings {
   /** loop: each makes for the next (hidden). one: everyone makes for one person (letters). */
@@ -263,7 +262,7 @@ export class CircleService {
     if (this.db.prepare("select 1 from circles where cid = ?").get(p.cid)) throw new UserError("a circle with this cid exists", 409);
     const name = String(p.name ?? "").trim();
     if (!name || name.length > MAX_NAME) throw new UserError(`name is required, at most ${MAX_NAME} characters`);
-    if (!TEMPLATES.includes(p.template)) throw new UserError(`template must be one of ${TEMPLATES.join(", ")}`);
+    if (!TEMPLATE_IDS.includes(p.template)) throw new UserError(`template must be one of ${TEMPLATE_IDS.join(", ")}`);
     const settings = checkSettings(p.settings);
     const promise = amountOf(p.promiseAmount);
     const now = this.now();
