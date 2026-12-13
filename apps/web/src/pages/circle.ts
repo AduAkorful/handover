@@ -8,10 +8,12 @@ import {
   status, template, tickAll, writersOf,
 } from "../circles.ts";
 import { action, avatar, ckb, day, dayTime, dialog, h, icon, left, message, plural, toast } from "../dom.ts";
-import { now, skipTo } from "../env.ts";
+import { now, payNode, skipTo } from "../env.ts";
+import { titleOf } from "../envelope.ts";
 import type { Page } from "../main.ts";
 import { places } from "../letters.ts";
 import { liveRing, type RingSpec, type Seat } from "../ring.ts";
+import { connectButton, payReady } from "./connect.ts";
 import { moreCard, peopleCard } from "./circle-extras.ts";
 import { asShown, envelope, hintNode, pieceBody, sealedNote, sealForm } from "./pieces.ts";
 import { inviteBlock, savedInvite } from "./start.ts";
@@ -109,12 +111,19 @@ export const circlePage: Page = async ([cid, query], ctx) => {
     if (!you || you.state === "LEFT" || you.state === "REMOVED")
       return [h("h2", null, "You're not in this circle any more"), h("p", { class: "muted" }, "If you put down a promise, it came back by itself.")];
     const owed = v.promise && v.state === "OPEN" && ["CREATED", "AWAITING_PAYMENT", "ABANDONED"].includes(v.promise.state) ? v.promise : null;
-    if (owed)
+    if (owed) {
+      if (!payNode()) return [
+        h("h2", null, "Connect your wallet to finish"),
+        h("p", { class: "muted" }, `Your seat is kept until sign-ups close ${dayTime(v.joinBy)}. This circle asks for a ${ckb(owed.amount)} promise, set aside from your wallet. It comes back by itself when sealing closes, if yours is sealed.`),
+        h("div", { class: "row" }, connectButton()),
+      ];
+      if (m.unpaid) err.textContent = message(m.unpaid);
       return [
         h("h2", null, "Finish setting aside your promise"),
         h("p", { class: "muted" }, `Your seat is kept until sign-ups close ${dayTime(v.joinBy)}. The ${ckb(owed.amount)} comes back by itself when sealing closes, if yours is sealed.`),
         err, action(`Set aside ${ckb(owed.amount)}`, async () => { await m.renewPromise(); toast("Promise set aside."); await again(); }, { errEl: err }),
       ];
+    }
 
     if (m.role === "honoree") {
       if (v.state !== "OPENED") {
