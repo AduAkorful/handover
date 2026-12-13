@@ -4,7 +4,7 @@
 // Every write is signed by the member's identity signing key over actionMessage(cid, action,
 // payload, time). The payload is sent as a JSON string, so the signed bytes are exactly the
 // bytes received; nothing has to be re-serialised to check a signature.
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import {
   actionMessage, CARD_BYTES, CIRCLE_DOMAIN, goMessage, hatRecord, listHash, MAX_SHUFFLERS, onionBytes, PIECE_BUCKETS, roundMessage, TAG_BYTES,
 } from "../../../packages/crypto/src/circles.ts";
@@ -217,6 +217,10 @@ export class AtRest {
     const d = createDecipheriv("aes-256-gcm", this.key, b.subarray(0, 12));
     d.setAuthTag(b.subarray(b.length - 16));
     return Buffer.concat([d.update(b.subarray(12, b.length - 16)), d.final()]);
+  }
+  /** 64 bytes that only this key gives for this label and context, so some secrets never need storing. */
+  derive(label: string, context: Uint8Array): Uint8Array {
+    return createHmac("sha512", this.key).update(`${label}\0`).update(context).digest();
   }
 }
 
