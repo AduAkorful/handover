@@ -27,6 +27,14 @@ export function words(t: string, x: number, y: number, font: string, fill: strin
   return el;
 }
 
+/** A round picture with a paper edge, for where a letter would go. */
+export function portrait(src: string, cx: number, cy: number, r: number) {
+  const id = `pt${++uid}`;
+  return s("g", {}, s("clipPath", { id }, s("circle", { cx, cy, r })),
+    s("circle", { cx, cy, r: r + 2, fill: "#FFF6E6", stroke: INK, "stroke-width": 1.2 }),
+    s("image", { href: src, x: cx - r, y: cy - r, width: 2 * r, height: 2 * r, preserveAspectRatio: "xMidYMid slice", "clip-path": `url(#${id})` }));
+}
+
 function envelope(p: Seat, w: number, opened: boolean, seed: number, mini: boolean) {
   const h = w * .64, x = -w / 2, y = -h / 2, r = w * .05;
   const g = s("g", {});
@@ -47,16 +55,18 @@ function envelope(p: Seat, w: number, opened: boolean, seed: number, mini: boole
     if (!mini) for (let i = 0; i < (opened ? 4 : 1); i++) g.append(s("path", { d: `M${-pw * .36} ${y - up + h * (.15 + i * .14)}H${pw * (i % 2 ? .2 : .34)}`, stroke: INK, "stroke-width": 1.4, opacity: .38, "stroke-linecap": "round" }));
     g.append(s("path", { d: `M${x} ${y + r}L0 ${h * .16}L${-x} ${y + r}V${-y - r}Q${-x} ${-y} ${-x - r} ${-y}H${x + r}Q${x} ${-y} ${x} ${-y - r}z`, fill: front, ...edge }),
       s("path", { d: `M${x + r * .6} ${-y - r * .4}L${-w * .1} ${h * .1}M${-x - r * .6} ${-y - r * .4}L${w * .1} ${h * .1}`, fill: "none", stroke: INK, "stroke-width": mini ? .6 : 1, opacity: .35 }));
-    if (!mini && p.name) g.append(words(p.name[0].toUpperCase(), 0, h * .43, `700 ${(h * .34).toFixed(0)}px var(--body)`, INK));
+    if (!mini && p.face) g.append(portrait(p.face, 0, h * .12, h * .44));
+    else if (!mini && p.name) g.append(words(p.name[0].toUpperCase(), 0, h * .43, `700 ${(h * .34).toFixed(0)}px var(--body)`, INK));
   } else {
     g.append(s("rect", { x, y, width: w, height: h, rx: r, fill: front, ...edge }),
       s("path", { d: `M${x + r * .6} ${-y - r * .4}L${-w * .08} ${h * .02}M${-x - r * .6} ${-y - r * .4}L${w * .08} ${h * .02}`, fill: "none", stroke: INK, "stroke-width": 1, opacity: .3 }),
       s("path", { d: `M${x + r * .3} ${y + r * .5}L${-w * .06} ${h * .13}Q0 ${h * .2} ${w * .06} ${h * .13}L${-x - r * .3} ${y + r * .5}z`, fill: fold, ...edge }));
-    const wr = h * .3, wy = h * .12;
+    const wr = h * (p.face && !mini ? .56 : .3), wy = h * (p.face && !mini ? .04 : .12);
     g.append(s("path", { d: blob(0, wy + 1.5, wr, seed, .07), fill: WAX_LOW }), s("path", { d: blob(0, wy, wr, seed, .07), fill: WAX }));
     if (!mini) {
-      g.append(s("circle", { cx: 0, cy: wy, r: wr * .74, fill: "none", stroke: "#fff", "stroke-width": 1, opacity: .35 }));
-      if (p.name) g.append(words(p.name[0].toUpperCase(), 0, wy + wr * .36, `400 ${(wr * 1.02).toFixed(0)}px var(--display)`, "#fff"));
+      if (p.face) g.append(portrait(p.face, 0, wy, wr * .76));
+      else g.append(s("circle", { cx: 0, cy: wy, r: wr * .74, fill: "none", stroke: "#fff", "stroke-width": 1, opacity: .35 }));
+      if (p.name && !p.face) g.append(words(p.name[0].toUpperCase(), 0, wy + wr * .36, `400 ${(wr * 1.02).toFixed(0)}px var(--display)`, "#fff"));
     }
   }
   return g;

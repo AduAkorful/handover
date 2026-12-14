@@ -7,6 +7,8 @@ import { type Kind, loopScene, shelf } from "./parcels.ts";
 
 export interface Seat {
   name?: string;
+  /** Their picture, if they have one. Only ever set with a name. */
+  face?: string;
   you?: boolean;
   /** Ringed in seal red: you, or your person. */
   mark?: boolean;
