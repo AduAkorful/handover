@@ -10,7 +10,7 @@ import {
 } from "../../../packages/crypto/src/circles.ts";
 import { findMyTags, publicFromPrivate, type ShowedUp, showedUpMessage } from "../../../packages/crypto/src/circles.ts";
 import {
-  recordMessage, SEALED_BIRTHDAY_BYTES, SEALED_INVITE_BYTES, SEALED_NEXT_NOTICE_BYTES, SEALED_NOTE_BYTES, TEMPLATE_IDS, verifyShowedUp,
+  recordMessage, SEALED_BIRTHDAY_BYTES, SEALED_INVITE_BYTES, SEALED_NEXT_NOTICE_BYTES, SEALED_NOTE_BYTES, SEALED_PICTURE_BYTES, TEMPLATE_IDS, verifyShowedUp,
 } from "../../../packages/crypto/src/circles.ts";
 import { fromHex, generateX25519, type KeyPair, sign, toHex, verify } from "../../../packages/crypto/src/handover.ts";
 import { point, seatKey } from "../../../packages/crypto/src/draw.ts";
@@ -651,6 +651,7 @@ export class CircleService {
     const hideWriters = settings.who === "one" && !asWriter && !(c.state === "OPENED" && settings.names === "reveal");
     const members = this.db.prepare("select * from members where circle_id = ? order by id").all(c.id) as unknown as MemberRow[];
     const sealed = new Set((this.db.prepare("select member_id from pieces where circle_id = ?").all(c.id) as { member_id: number }[]).map((r) => r.member_id));
+    const pictures = new Map((this.db.prepare("select p.member_id, p.sha256 from pictures p join members m on m.id = p.member_id where m.circle_id = ?").all(c.id) as { member_id: number; sha256: string }[]).map((r) => [r.member_id, r.sha256]));
     const promise = memberId == null ? null : this.latestPromise(memberId, c.id);
     const after = c.after_circle_id == null ? null : (this.db.prepare("select cid from circles where id = ?").get(c.after_circle_id) as { cid: Hex }).cid;
     const live = members.filter((m) => m.state === "IN" || m.state === "PENDING");
@@ -672,6 +673,7 @@ export class CircleService {
       members: live.filter((m) => !hideWriters || m.role === "honoree").map((m) => ({
         id: m.id, handle: m.handle, role: m.role, state: m.state, ik: m.ik, ivk: m.ivk, sealed: sealed.has(m.id),
         birthday: m.birthday_blob ? Buffer.from(m.birthday_blob).toString("base64") : null,
+        picture: pictures.get(m.id) ?? null,
       })),
       promise: promise ? {
         amount: promise.amount, state: promise.state, invoice: promise.hub_invoice, invoiceExpiresAt: promise.invoice_expires_at,
@@ -1383,6 +1385,33 @@ export class CircleService {
     return { ok: true };
   }
 
+  /**
+   * A member's picture, sealed under the circle key; null takes it down. Its hash is listed with
+   * the member, so a hidden letter writer's picture is as hidden as their name.
+   */
+  async setPicture(cid: string, s: Signed) {
+    const c = this.circle(cid);
+    const m = await this.signer(c, s, "picture");
+    const p = parse(s.payload);
+    if (p.picture == null) {
+      this.db.prepare("delete from pictures where member_id = ?").run(m.id);
+      return { ok: true };
+    }
+    const blob = b64(p.picture, "picture");
+    if (blob.length !== SEALED_PICTURE_BYTES) throw new UserError(`a sealed picture is ${SEALED_PICTURE_BYTES} bytes`);
+    this.db.prepare("insert into pictures (member_id, sha256, blob) values (?, ?, ?) on conflict do update set sha256 = excluded.sha256, blob = excluded.blob")
+      .run(m.id, createHash("sha256").update(blob).digest("hex"), blob);
+    return { ok: true };
+  }
+
+  /** A sealed picture by its SHA-256. Only this circle's are served. */
+  picture(cid: string, sha: string): Uint8Array {
+    const c = this.circle(cid);
+    const row = this.db.prepare("select p.blob from pictures p join members m on m.id = p.member_id where m.circle_id = ? and p.sha256 = ?").get(c.id, sha) as { blob: Uint8Array } | undefined;
+    if (!row) throw new UserError("no such picture", 404);
+    return row.blob;
+  }
+
   // ---------- helpers ----------
 
   /**
@@ -1701,6 +1730,7 @@ export class CircleService {
 
   private dropMember(memberId: number, to: "LEFT" | "REMOVED", reason: string, now: number) {
     this.db.prepare("update members set state = ?, left_at = ? where id = ?").run(to, now, memberId);
+    this.db.prepare("delete from pictures where member_id = ?").run(memberId);
     const p = this.latestPromise(memberId);
     // An unpaid invoice is cancelled by the driver once the member is out; a held one comes back.
     if (p?.state === "HELD") movePromise(this.db, p.id, "HELD", "RETURNING", "api", undefined, { release_reason: reason, next_check_at: 0 });
