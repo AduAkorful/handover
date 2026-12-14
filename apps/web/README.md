@@ -115,7 +115,7 @@ delete waits), clear localStorage except `handover.wallet` and `handover.name`, 
 | `#/money` | What's ready, what's set aside in promises and when each comes back, history, your record |
 | `#/makers` | On-call makers and the maker account: offers (for one person, or for a group to chip in on), backups to make, requests, deliver or decline |
 | `#/proof`, `#/proof/…` | Check a proof that someone finished a piece on time, from a link or a file |
-| `#/settings` | Your name in circles, your wallet, and a backup of this device |
+| `#/settings` | Your picture and name in circles, your wallet, and a backup of this device |
 | `#/@handle`, `#/@handle/ask/:offer`, `#/r/:id`, `#/receipt/:id`, `#/requests` | The pay-on-delivery request screens |
 
 The circle page's extras (in `circle-extras.ts`): the promise, chip in, commission your

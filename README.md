@@ -32,7 +32,8 @@ Built on [Fiber](https://github.com/nervosnetwork/fiber), CKB's payment channel 
 
 Around a circle you can also chip in for a group gift, commission a maker if you can't make
 your own piece, put makers on call for backups, keep what you received on a shared shelf,
-send thank-you notes, and run the circle again.
+send thank-you notes, and run the circle again. You can add a picture of yourself, which only
+people in your circles can see.
 
 [How circles work](docs/how-circles-work.md) explains all of it in plain words.
 
