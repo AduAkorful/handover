@@ -1,13 +1,30 @@
 // Connecting a wallet, adding money to it, and taking it all back. One button for everyone:
 // what runs underneath never shows.
-import { action, ckb, ckbShort, dialog, field, h, icon, message, parseCkb, toast } from "../dom.ts";
+import { action, ckb, ckbShort, copyButton, dialog, field, h, icon, message, parseCkb, toast } from "../dom.ts";
 import type { RoomView } from "../../../../packages/client/src/index.ts";
 import { isLocal } from "../env.ts";
 import type { Ctx } from "../main.ts";
-import { addMoney, type Connection, connection, connectJoyId, connectTest, costOf, disconnect, onWallet, type Status, testMoneyForJoyId, walletPubkey, walletStatus } from "../wallet.ts";
+import { addMoney, type Connection, connection, connectJoyId, connectTest, costOf, disconnect, homeBalance, onWallet, type Status, testMoneyForJoyId, walletPubkey, walletStatus } from "../wallet.ts";
 
 const TEST_CKB = 400;
 const short = (a: string) => `${a.slice(0, 8)}…${a.slice(-6)}`;
+
+const homeName = (c: Connection) => (c.kind === "joyid" ? "JoyID" : "test wallet");
+const BALANCE_MS = 30_000;
+
+/** What was last seen in the person's own wallet, so it shows at once the next time. */
+let homeHas: bigint | null = null;
+/** An amount that fills itself in: what's in the person's own wallet, apart from what they've added here. */
+function homeAmount() {
+  const el = h("span", { class: "amt" }, homeHas === null ? "Checking…" : ckb(homeHas));
+  const look = () => homeBalance().then((n) => { homeHas = n; el.textContent = ckb(n); },
+    (e) => { console.error(e); if (homeHas === null) el.textContent = "Couldn't check"; });
+  void look();
+  return { el, look };
+}
+const addressRow = (c: Connection) => h("div", { class: "addr" },
+  h("span", { class: "grow" }, h("span", { class: "small muted" }, `${c.kind === "joyid" ? "JoyID" : "Test wallet"} address`), h("br"), h("span", { title: c.home }, short(c.home))),
+  copyButton(c.home, "Copy address"));
 
 export const connectButton = () => h("button", { class: "btn sm", type: "button", onclick: connect }, "Connect wallet");
 
@@ -25,7 +42,7 @@ export function connect() {
 
 const SAYS: Record<Status["phase"], string> = {
   starting: "Opening your wallet…",
-  empty: "Your wallet is connected. Add some money to make promises with.",
+  empty: "Nothing added yet. Add some money from your wallet to make promises with.",
   arriving: "Your money is on its way. This usually takes a minute or two. Keep this page open.",
   opening: "Your money arrived and is being made ready. A minute or two more. Keep this page open.",
   ready: "Ready to use.",
@@ -41,7 +58,14 @@ export function walletCard(ctx: Ctx) {
     h("p", { style: "margin:0" }, "Connect a wallet to make promises and get paid."),
     h("div", { class: "row" }, connectButton()));
   const card = h("div", { class: "card pad", style: "display:grid;gap:10px;align-content:start" });
+  const has = homeAmount(), address = addressRow(c);
+  const timer = setInterval(has.look, BALANCE_MS);
+  ctx.cleanup(() => clearInterval(timer));
+  const own = h("div", { class: "own" },
+    h("div", { class: "addr" }, h("span", { class: "grow" }, `In your ${homeName(c)}`), has.el), address);
+  let phase = walletStatus().phase;
   const paint = () => {
+    if (walletStatus().phase !== phase) { phase = walletStatus().phase; void has.look(); }
     const s = walletStatus(), settled = s.phase === "ready" || s.phase === "empty";
     card.replaceChildren(...[
       h("p", { class: "lb", style: "margin:0" }, "Ready to use"),
@@ -49,6 +73,7 @@ export function walletCard(ctx: Ctx) {
       s.phase === "ready" ? null : h("p", { class: settled ? "small muted" : "note", role: "status", style: "margin:0" }, settled ? null : icon("clock"), h("span", null, s.note ?? SAYS[s.phase])),
       settled ? h("div", { class: "row" }, h("button", { class: s.phase === "empty" ? "btn sm" : "btn alt sm", type: "button", onclick: add }, icon("plus"), "Add money"),
         h("button", { class: "btn plain sm", type: "button", onclick: openWallet }, "Disconnect")) : null,
+      own,
     ].filter((x): x is HTMLElement => !!x));
   };
   paint();
@@ -104,6 +129,7 @@ function add() {
   const amount = h("input", { class: "in", inputmode: "decimal", placeholder: "e.g. 50" }) as HTMLInputElement;
   const err = h("p", { class: "err", role: "alert" });
   const bill = h("ul", { class: "list" });
+  const has = homeAmount();
   let turn = 0;
   const show = async () => {
     const mine = ++turn;
@@ -113,6 +139,7 @@ function add() {
     if (mine !== turn || !c) return;
     const line = (what: string, why: string | null, v: string) => h("li", null, h("span", { class: "grow" }, what, why ? [h("br"), h("span", { class: "small muted" }, why)] : null), h("span", { class: "amt" }, v));
     bill.replaceChildren(
+      h("li", null, h("span", { class: "grow" }, joy ? "In your JoyID now" : "In your test wallet now"), has.el),
       line("Yours to use", null, ckb(c.amount)),
       line("Kept while you're connected", "Comes back when you disconnect, less small network fees.", ckb(c.kept)),
       ...(c.here > 0n ? [line("Already in Handover", "Left from last time, so it's used first.", `−${ckb(c.here)}`)] : []),
@@ -141,9 +168,10 @@ function add() {
 /** Which wallet is connected, and the way out. In Settings and behind the wallet button. */
 function walletDetails(c: Connection) {
   const err = h("p", { class: "err", role: "alert" });
-  const home = c.kind === "joyid" ? "JoyID" : "test wallet";
+  const home = homeName(c);
   const text = [
-    h("p", { class: "muted", style: "margin:0" }, c.kind === "joyid" ? "JoyID, " : "Test wallet, ", h("span", { title: c.home }, short(c.home))),
+    h("p", { style: "margin:0" }, homeAmount().el, ` in your ${home}`),
+    addressRow(c),
     h("p", { class: "small muted", style: "margin:0" }, `Disconnecting sends everything back to your ${home}, less small network fees. If you've added money, keep Handover open for the few minutes that takes.`),
     h("p", { class: "small muted", style: "margin:0" }, "Your money in Handover is kept in this browser. Open Handover around a circle's dates so it can move, and disconnect before clearing this browser's data."),
     err,

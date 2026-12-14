@@ -182,6 +182,13 @@ async function pageWallet(s: Saved) {
 const script = (s: Ccc.Script) => ({ code_hash: s.codeHash, hash_type: s.hashType, args: s.args });
 const reserve = (home: Ccc.Script) => RESERVE + BigInt(Math.max(0, (home.args.length - 2) / 2 - USUAL_ARGS)) * CKB;
 
+/** What's in the person's own wallet, which Handover can't touch until they add some of it. */
+export async function homeBalance(): Promise<bigint> {
+  const { ccc } = await ckbLib();
+  const client = new ccc.ClientPublicTestnet({ url: CKB_RPC });
+  return client.getBalanceSingle((await ccc.Address.fromString(connection()!.home, client)).script);
+}
+
 /** `here`: money already in this page's own wallet (change from last time), used before any more is asked for. */
 export interface Cost { amount: bigint; kept: bigint; here: bigint; total: bigint }
 /** What adding `amount` takes from the person's wallet. All but what they spend comes back when they disconnect. */

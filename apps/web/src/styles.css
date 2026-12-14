@@ -287,6 +287,9 @@ textarea.in { min-height: 130px; resize: vertical; line-height: 1.5; }
 .li:first-child, .list > li:first-child { border-top: 0; }
 .li > svg, .note > svg, .warn > svg { flex: none; }
 .li .grow, .list > li > .grow { flex: 1 1 200px; }
+.addr { display: flex; align-items: center; gap: 12px; width: 100%; }
+.addr .grow { flex: 1; min-width: 0; }
+.own { display: grid; gap: 12px; margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
 .amt { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pos { color: var(--ok); }
 .sub { display: flex; gap: 4px; padding: 4px; background: rgba(var(--tint), .07); border-radius: 999px; width: fit-content; flex-wrap: wrap; }
