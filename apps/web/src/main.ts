@@ -2,7 +2,7 @@
 // subscriptions, blob URLs). The circles tick in the background on every page.
 import { startTicker } from "./circles.ts";
 import { h, hue, icon, message, toast } from "./dom.ts";
-import { isLocal, myName, syncHub } from "./env.ts";
+import { clockOff, isLocal, myName, syncHub } from "./env.ts";
 import { ask, profile, receipt, request, requests } from "./pages/buyer.ts";
 import { circlePage } from "./pages/circle.ts";
 import { walletButton } from "./pages/connect.ts";
@@ -149,8 +149,11 @@ if (backFromJoyId()) {
   if (said) toast(said);
 }
 addEventListener("hashchange", render);
-// The hub's clock first, since pages offer dates from it. If the hub is slow, the page doesn't wait long.
-await Promise.race([syncHub(), new Promise((r) => setTimeout(r, 1500))]);
+// The hub's clock first, since pages offer dates from it. If the hub is slow, the page doesn't wait
+// long, and a device whose clock was right last time doesn't wait at all.
+const CLOCK_KEY = "handover.clock";
+const synced = syncHub().then((heard) => { if (heard) localStorage.setItem(CLOCK_KEY, clockOff() ? "off" : "right"); });
+if (isLocal || localStorage.getItem(CLOCK_KEY) !== "right") await Promise.race([synced, new Promise((r) => setTimeout(r, 1500))]);
 // The wallet is a big download the first time, so what the person came to see goes first.
 await Promise.race([render(), new Promise((r) => setTimeout(r, 3000))]);
 startWallet();

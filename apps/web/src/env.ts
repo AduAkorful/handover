@@ -105,13 +105,16 @@ export const now = () => Date.now() + offset;
 export const appAddress = () => site ?? `${location.origin}${location.pathname}`;
 /** Whether a link made here opens anywhere but on this computer. */
 export const linksTravel = () => !isLocal || site !== null;
-export async function syncHub() {
+export const clockOff = () => offset !== 0;
+/** True if the hub answered. */
+export async function syncHub(): Promise<boolean> {
   const sent = Date.now();
   const hub = await api.hub().catch(() => null); // unreachable: keep what we had
-  if (!hub) return;
+  if (!hub) return false;
   site = hub.site ?? built;
   const off = Math.round(hub.now - (sent + Date.now()) / 2);
   if (Math.abs(off - offset) > CLOCK_SLACK_MS) offset = Math.abs(off) > CLOCK_SLACK_MS ? off : 0;
+  return true;
 }
 export async function skipTo(to: number) {
   const r = await fetch("/dev/clock", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to }) });
