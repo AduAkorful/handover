@@ -90,6 +90,7 @@ const waiting = new Map<number, { ask: Ask; done: (a: Answer) => void }>();
 
 const call: FiberCall = async (method, params) => {
   if (leader) return (await running!)(method, params);
+  startWallet(); // asked for before the page got round to it
   if (!started) throw new Error("No wallet is connected.");
   return new Promise((resolve, reject) => {
     const ask: Ask = { ask: ++asked, from: ME, method, params };

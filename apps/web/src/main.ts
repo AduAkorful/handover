@@ -148,10 +148,11 @@ if (backFromJoyId()) {
   const said = await finishJoyId().catch((e) => { console.error(e); return message(e); });
   if (said) toast(said);
 }
-startWallet();
 addEventListener("hashchange", render);
 // The hub's clock first, since pages offer dates from it. If the hub is slow, the page doesn't wait long.
 await Promise.race([syncHub(), new Promise((r) => setTimeout(r, 1500))]);
-render();
+// The wallet is a big download the first time, so what the person came to see goes first.
+await Promise.race([render(), new Promise((r) => setTimeout(r, 3000))]);
+startWallet();
 startTicker();
 paintBar();
