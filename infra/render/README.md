@@ -37,7 +37,9 @@ Listed on 2026-12-13 at $7 a month for the service and $0.25 per GB a month for 
 - **Never restore a disk snapshot while payments are open.** It puts the node's records back to an
   earlier day, and using old records can cost the hub the money in its connections.
 - **Never run a second copy with the same disk files.** Two nodes with one set of records can lose money.
-- **Deploys are manual.** Each one closes the hub while it restarts, so pick a quiet moment.
+- **A push to `handover-build` deploys.** Vercel deploys on every push. Render skips pushes that only
+  touch the pages, docs, experiments or Markdown files. Any other push closes the hub for a minute or
+  so while it restarts, so pick a quiet moment.
 - Deleting the service or its disk deletes every circle, piece and key on it, with no way back.
 
 ## Running it here
