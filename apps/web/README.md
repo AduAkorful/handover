@@ -64,6 +64,10 @@ settle on the domain before inviting people.
 `HUB_API=http://127.0.0.1:8501/api SITE=http://localhost:8600/ npm run web:build` builds it here
 against the dev server.
 
+Built files are named after their contents, so browsers keep them for good and fetch only what changed.
+Fiber's program, which its package carries as text inside a script, becomes a file of its own: about
+4 MB to download instead of 7. The build stops if a new version of the package is laid out differently.
+
 ### Letting a phone or a friend open an invite link
 
 Links made on this computer start with `localhost`, which nothing else can open. With the dev
