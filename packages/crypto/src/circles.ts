@@ -543,6 +543,10 @@ export const SEALED_NEXT_NOTICE_BYTES = NEXT_NOTICE_BYTES + OVERHEAD;
 export const BIRTHDAY_BYTES = 16;
 export const SEALED_BIRTHDAY_BYTES = BIRTHDAY_BYTES + OVERHEAD;
 
+/** A member's picture, under the circle key: every one is padded to this, so its size says nothing. */
+export const PICTURE_BYTES = 24 * 1024;
+export const SEALED_PICTURE_BYTES = PICTURE_BYTES + OVERHEAD;
+
 /** An invite to a letters circle started from this one, sealed to one member's identity key. Padded, so all invites are one size. */
 export const INVITE_BYTES = 512;
 export const SEALED_INVITE_BYTES = 32 + INVITE_BYTES + OVERHEAD;
