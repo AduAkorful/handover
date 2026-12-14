@@ -2,7 +2,7 @@
 // the person it's for. A parcel stands open until it's sealed, then it's lidded, tied and waxed.
 // The thread is only drawn where you're allowed to see it.
 import { hue, s } from "./dom.ts";
-import { bigSeal, blob, INK, WAX, WAX_LOW, words } from "./letters.ts";
+import { bigSeal, blob, INK, portrait, WAX, WAX_LOW, words } from "./letters.ts";
 import type { RingSpec, Seat } from "./ring.ts";
 
 const PAPER = "#FFF6E6", edge = { stroke: INK, "stroke-width": 1.2, "stroke-linejoin": "round", "stroke-linecap": "round" };
@@ -36,11 +36,12 @@ function parcel(p: Seat, w: number, how: "open" | "shut" | "opened", seed: numbe
       s("rect", { x: -w * .075, y: -bh - lh, width: w * .15, height: lh, fill: PAPER, ...edge }),
       s("path", { d: `M0 ${-bh - lh}C${-w * .12} ${-bh - lh - w * .3} ${-w * .42} ${-bh - lh - w * .22} ${-w * .3} ${-bh - lh - w * .06}Q${-w * .2} ${-bh - lh} 0 ${-bh - lh}C${w * .12} ${-bh - lh - w * .3} ${w * .42} ${-bh - lh - w * .22} ${w * .3} ${-bh - lh - w * .06}Q${w * .2} ${-bh - lh} 0 ${-bh - lh}z`, fill: PAPER, ...edge }));
     if (p.sealed) {
-      const r = w * .22, y = -bh * .48;
-      g.append(s("path", { d: blob(0, y + 1.5, r, seed, .07), fill: WAX_LOW }), s("path", { d: blob(0, y, r, seed, .07), fill: WAX }), s("circle", { cx: 0, cy: y, r: r * .74, fill: "none", stroke: "#fff", "stroke-width": 1, opacity: .35 }));
-      if (letter) g.append(words(letter, 0, y + r * .36, `400 ${(r * 1.02).toFixed(0)}px var(--display)`, "#fff"));
+      const r = w * (p.face ? .44 : .22), y = -bh * (p.face ? .56 : .48);
+      g.append(s("path", { d: blob(0, y + 1.5, r, seed, .07), fill: WAX_LOW }), s("path", { d: blob(0, y, r, seed, .07), fill: WAX }), p.face ? portrait(p.face, 0, y, r * .76) : s("circle", { cx: 0, cy: y, r: r * .74, fill: "none", stroke: "#fff", "stroke-width": 1, opacity: .35 }));
+      if (letter && !p.face) g.append(words(letter, 0, y + r * .36, `400 ${(r * 1.02).toFixed(0)}px var(--display)`, "#fff"));
     } else if (p.hidden) g.append(s("circle", { cx: 0, cy: -bh * .48, r: w * .17, fill: PAPER, ...edge }), words("?", 0, -bh * .48 + w * .09, `700 ${(w * .25).toFixed(0)}px var(--body)`, INK));
-  } else if (letter) g.append(words(letter, 0, -bh * .28, `700 ${(w * .34).toFixed(0)}px var(--body)`, INK));
+  } else if (p.face) g.append(portrait(p.face, 0, -bh * .56, w * .36));
+  else if (letter) g.append(words(letter, 0, -bh * .28, `700 ${(w * .34).toFixed(0)}px var(--body)`, INK));
   return g;
 }
 
