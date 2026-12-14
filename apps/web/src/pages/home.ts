@@ -33,6 +33,7 @@ export const home: Page = async (_, ctx) => {
   const live = loaded.filter((x): x is Loaded & { m: Member; v: CircleView } => !!x.m && !!x.v);
   const steps = live.map((x) => ({ ...x, step: nextStep(x.m, x.v) })).filter((x) => x.step);
   const top = steps[0];
+  const rest = loaded.filter((x) => x.cid !== top?.cid); // the one on top isn't shown twice
   // Reading every circle's invitations takes a moment, so the page doesn't wait for them.
   const invites = h("div", { style: "display:contents" }, ...lastInvites);
   void invitations(live).then((got) => { lastInvites = got; invites.replaceChildren(...got); }).catch((e) => console.error(e));
@@ -45,12 +46,13 @@ export const home: Page = async (_, ctx) => {
         h("span", { class: "chip" }, template(top.v.template).name),
         h("h2", null, top.step!.title),
         h("p", { class: "muted" }, `${top.v.name}. ${top.step!.detail}.`),
+        top.v.state === "OPENED" ? null : h("p", { class: "small muted", style: "margin-top:6px" }, `Opens ${day(top.v.opensAt)}`),
         h("div", { class: "row", style: "margin-top:16px" },
           h("a", { class: "btn", href: `#/circle/${top.cid}` }, "Open circle"),
           steps.length > 1 ? h("span", { class: "small muted" }, `${plural(steps.length - 1, "more thing")} waiting below`) : null),
       )) : null,
     invites,
-    h("div", { class: "grid" }, loaded.map(card)),
+    rest.length ? h("div", { class: "grid" }, rest.map(card)) : null,
     h("div", { class: "sech" }, h("h2", null, "Start something new")),
     templateTiles(),
   ];
