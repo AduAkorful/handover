@@ -7,6 +7,7 @@ import { choices, ckb, dayTime, field, h, icon, message, parseCkb } from "../dom
 import { api, appAddress, HANDLE, memberOpts, myName, now, payer, setMyName, store, toHandle } from "../env.ts";
 import type { Page } from "../main.ts";
 import { places } from "../letters.ts";
+import { faceNow, faceOf, picturePicker } from "../pictures.ts";
 import { cardPicture, liveRing, type RingSpec } from "../ring.ts";
 import { type Share, shareBlock } from "../share.ts";
 
@@ -118,6 +119,8 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
     return null;
   }
 
+  const picture = h("div", { class: "field" }, h("span", null, "Your picture ", h("span", { class: "muted", style: "font-weight:400" }, "(optional)")), picturePicker(() => toHandle(d.you), () => {}), h("small", null, "Only people in your circles can see it."));
+
   function paint() {
     const isOne = d.who === "one";
     const noPromise = d.promise === "0";
@@ -136,7 +139,7 @@ function setup(id: TemplateId, ctx: Parameters<Page>[1]): Node[] {
     const asked = h("div", { class: "srow" }, h("h3", null, "What's asked"),
       choices("What's asked", [{ v: "card", l: LABELS.ask.card }, { v: "host", l: LABELS.ask.host }], d.ask, (v) => { d.ask = v as any; paint(); }));
     body.replaceChildren(...[
-      d.you && myName() ? null : h("div", { class: "srow" }, text("Your name in circles", "you", "e.g. kofi", false, "Lowercase letters, numbers and _. People in your circles see it.")),
+      d.you && myName() ? null : h("div", { class: "srow" }, text("Your name in circles", "you", "e.g. kofi", false, "Lowercase letters, numbers and _. People in your circles see it."), picture),
       h("div", { class: "srow" }, text("Name", "name", t.placeholder)),
       isOne ? h("div", { class: "srow" }, text("Who is it for?", "honoree", "Their name in circles, e.g. dami", false, "They get their own link and can't see who's writing until it opens.")) : null,
       d.ask === "host" ? h("div", { class: "srow" }, text(isOne ? "What should people write?" : "Your prompt", "prompt", isOne ? "A memory, a thank-you or advice for what's next" : "What should everyone make?", true)) : null,
@@ -263,15 +266,18 @@ export function inviteBlock(i: InviteLinks, v: CircleView) {
 
 export const invitePage: Page = async ([cid]) => {
   const i = savedInvite(cid);
-  const v = await (await memberFor(cid)).view();
+  const m = await memberFor(cid), v = await m.view();
   if (!i) throw new Error("This device doesn't have the invite link for that circle.");
   const stage = h("div", { class: "stage" });
-  const names = v.members.filter((m) => m.role === "member").map((m) => m.handle);
+  const people = v.members.filter((x) => x.role === "member");
+  const seats = () => places(people.map((x) => ({ name: x.handle, face: faceNow(m, x), you: x.id === m.memberId })));
   queueMicrotask(() => {
     const spec: RingSpec = v.settings.who === "one"
-      ? { shape: "one", seats: places(names.map((n) => ({ name: n, you: n === myName() }))), lines: "faint", rim: `Opens ${dayTime(v.opensAt)}`, hub: v.settings.honoree ?? "", label: "The circle so far" }
-      : { shape: "loop", seats: places(names.map((n) => ({ name: n, you: n === myName() }))), lines: "none", rim: `Opens ${dayTime(v.opensAt)}`, center: { big: `${names.length}`, small: "in so far" }, label: "The circle so far" };
-    liveRing(stage, spec);
+      ? { shape: "one", seats: seats(), lines: "faint", rim: `Opens ${dayTime(v.opensAt)}`, hub: v.settings.honoree ?? "", label: "The circle so far" }
+      : { shape: "loop", seats: seats(), lines: "none", rim: `Opens ${dayTime(v.opensAt)}`, center: { big: String(people.length), small: "in so far" }, label: "The circle so far" };
+    const ring = liveRing(stage, spec);
+    // Pictures come in a moment later.
+    void Promise.all(people.map((x) => faceOf(m, x))).then(() => ring.update({ ...spec, seats: seats() }));
   });
   return [
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "Invite your people"), h("p", null, `${v.name} is ready. Send the invite to your group chat, or let people scan the code. Sign-ups close ${dayTime(v.joinBy)}.`))),
