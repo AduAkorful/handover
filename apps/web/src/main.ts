@@ -1,11 +1,12 @@
 // Hash router and shell. Each page builds its own DOM and registers cleanups (timers,
 // subscriptions, blob URLs). The circles tick in the background on every page.
-import { startTicker } from "./circles.ts";
+import { onChange, startTicker } from "./circles.ts";
 import { h, hue, icon, message, toast } from "./dom.ts";
 import { clockOff, isLocal, myName, syncHub } from "./env.ts";
 import { ask, profile, receipt, request, requests } from "./pages/buyer.ts";
 import { circlePage } from "./pages/circle.ts";
 import { walletButton } from "./pages/connect.ts";
+import { myFace } from "./pictures.ts";
 import { home } from "./pages/home.ts";
 import { join } from "./pages/join.ts";
 import { money } from "./pages/money.ts";
@@ -81,9 +82,19 @@ function chrome(section: string) {
     walletButton(),
     themeButton(),
     h("a", { class: "btn ghost sm iconbtn", title: "Settings", href: "#/settings", "aria-current": section === "settings" ? "page" : null }, icon("gear"), h("span", { class: "sr" }, "Settings")),
-    name ? h("a", { href: "#/settings", class: "av", style: `--h:${hue(name)}`, "aria-label": `You, ${name}` }, name[0].toUpperCase()) : null,
+    name ? h("a", { href: "#/settings", class: "av", style: `--h:${hue(name)}`, "aria-label": `You, ${name}`, id: "you" }) : null,
   ].filter((x) => x !== null));
+  you();
 }
+
+/** Your picture in the corner, or your letter. Changes as soon as you pick another. */
+function you() {
+  const el = document.getElementById("you"), face = myFace();
+  if (!el || el.dataset.face === (face ?? "")) return;
+  el.dataset.face = face ?? "";
+  el.replaceChildren(face ? h("img", { src: face, alt: "" }) : myName()[0].toUpperCase());
+}
+onChange(you);
 
 function setTest(label?: string, fn?: () => Promise<void>) {
   if (!isLocal) return;
