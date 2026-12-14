@@ -13,6 +13,7 @@ import { titleOf } from "../envelope.ts";
 import type { Page } from "../main.ts";
 import { places } from "../letters.ts";
 import { liveRing, type RingSpec, type Seat } from "../ring.ts";
+import { faceNow, faceOf, faceChanges } from "../pictures.ts";
 import { connectButton, payReady } from "./connect.ts";
 import { moreCard, peopleCard } from "./circle-extras.ts";
 import { askMaker, asShown, envelope, hintNode, pieceBody, sealedNote, sealForm } from "./pieces.ts";
@@ -360,7 +361,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
       const maker = p.backup?.handle ?? p.gift?.handle ?? p.maker;
       const thankable = !p.gift && (p.backup || p.reply || p.from);
       return h("article", { class: "piece gift" },
-        h("div", { class: "from" }, p.from?.handle ? avatar(p.from.handle, true) : icon("gift"), h("span", null, who)),
+        h("div", { class: "from" }, p.from?.handle ? avatar(p.from.handle, true, faceOf(m, v.members.find((x) => x.ivk === p.from!.ivk))) : icon("gift"), h("span", null, who)),
         titleOf(shown.name) && shown.type !== "application/octet-stream" ? h("h3", null, shown.name) : null,
         p.hint ? h("p", { class: "small muted", style: "margin:0" }, "On the envelope: ", hintNode(p.hint, clean)) : null,
         pieceBody(shown, clean),
@@ -407,10 +408,13 @@ export const circlePage: Page = async ([cid, query], ctx) => {
       h("details", { class: "small" }, h("summary", null, "Advanced"), e),
     ] : []));
   };
+  let faces = faceChanges();
   ctx.cleanup(onChange(() => {
     showTrouble();
     const nv = lastView(cid);
     if (nv && JSON.stringify(nv) !== JSON.stringify(v)) { v = nv; void paint(); }
+    else if (faces !== faceChanges()) void paint();
+    faces = faceChanges();
   }));
   // A card or a pledge arriving doesn't change the circle itself, so they're asked for on their own.
   const asking = setInterval(() => { for (const f of [...live, ...moreLive]) void f().catch(() => {}); }, 4000);
@@ -449,7 +453,7 @@ async function hatFor(m: Member): Promise<Hat | null> {
 async function ringSpec(m: Member, v: CircleView): Promise<RingSpec> {
   const people = inCircle(v);
   const writers = people.filter((x) => x.role === "member");
-  const seat = (x: CircleView["members"][number]): Seat => ({ name: x.handle, you: x.id === m.memberId, sealed: v.state !== "OPEN" && x.sealed });
+  const seat = (x: CircleView["members"][number]): Seat => ({ name: x.handle, face: faceNow(m, x), you: x.id === m.memberId, sealed: v.state !== "OPEN" && x.sealed });
   if (v.settings.who === "one") {
     // For the person it's for, the letters stay sealed in the picture until they break the seal.
     const opening = v.state === "OPENED" && (m.role !== "honoree" || opened(m.cid));
@@ -465,7 +469,7 @@ async function ringSpec(m: Member, v: CircleView): Promise<RingSpec> {
   if (v.state === "OPEN") {
     const waiting = me(m, v)?.state === "PENDING";
     return {
-      shape: "loop", lines: "none", rim, seats: places([...(waiting ? [{ name: m.handle, you: true, pending: true }] : []), ...writers.map(seat)]),
+      shape: "loop", lines: "none", rim, seats: places([...(waiting ? [{ name: m.handle, face: faceNow(m, me(m, v)), you: true, pending: true }] : []), ...writers.map(seat)]),
       center: { big: String(writers.length), small: "in so far" }, label: waiting ? "Your place is kept until your promise is set aside." : `${plural(writers.length, "person")} in. There's room for more.`,
     };
   }
@@ -474,7 +478,7 @@ async function ringSpec(m: Member, v: CircleView): Promise<RingSpec> {
   const hat = v.locked ? await Promise.race([hatFor(m), pause(SLOW).then(() => null)]) : null;
   const n = hat?.lock.finalList.length ?? writers.length;
   const mySeat = hat?.seat ?? -1;
-  const seats: Seat[] = Array.from({ length: n }, (_, i) => i === mySeat ? { name: m.handle, you: true, sealed: me(m, v)?.sealed } : i === personOf(mySeat, n) && mySeat >= 0 ? { hidden: true, mark: true, label: "your person" } : { hidden: true });
+  const seats: Seat[] = Array.from({ length: n }, (_, i) => i === mySeat ? { name: m.handle, face: faceNow(m, me(m, v)), you: true, sealed: me(m, v)?.sealed } : i === personOf(mySeat, n) && mySeat >= 0 ? { hidden: true, mark: true, label: "your person" } : { hidden: true });
   if (v.state === "OPENED") {
     const got = openedPieces.get(m.cid);
     if (got) return openedRing(m, v, got, false);
@@ -490,13 +494,13 @@ async function ringSpec(m: Member, v: CircleView): Promise<RingSpec> {
 /** The loop once open: you, and the name of whoever made yours (when names are shown). */
 function openedRing(m: Member, v: CircleView, pieces: OpenedPiece[], drawIn: boolean): RingSpec {
   if (v.settings.who === "one")
-    return { shape: "one", seats: v.hidden ? Array.from({ length: v.hidden.writers }, () => ({ hidden: true })) : inCircle(v).filter((x) => x.role === "member").map((x) => ({ name: x.handle, you: x.id === m.memberId })), lines: "all", hub: honoreeOf(v), rim: `Opened ${day(v.opensAt)}`, drawIn, label: `Everyone wrote to ${m.role === "honoree" ? "you" : honoreeOf(v)}` };
+    return { shape: "one", seats: v.hidden ? Array.from({ length: v.hidden.writers }, () => ({ hidden: true })) : inCircle(v).filter((x) => x.role === "member").map((x) => ({ name: x.handle, face: faceNow(m, x), you: x.id === m.memberId })), lines: "all", hub: honoreeOf(v), rim: `Opened ${day(v.opensAt)}`, drawIn, label: `Everyone wrote to ${m.role === "honoree" ? "you" : honoreeOf(v)}` };
   const hat = hats.get(m.cid);
   const n = hat?.lock.finalList.length ?? inCircle(v).length;
   const mySeat = hat?.seat ?? -1;
-  const giver = pieces.find((p) => p.from?.handle && !p.backup && !p.volunteered)?.from?.handle ?? null;
+  const giver = pieces.find((p) => p.from?.handle && !p.backup && !p.volunteered)?.from ?? null;
   const seats: Seat[] = Array.from({ length: n }, (_, i) =>
-    i === mySeat ? { name: m.handle, you: true } : mySeat >= 0 && i === giverOf(mySeat, n) && giver ? { name: giver, mark: true } : { hidden: true });
-  return { shape: "loop", lines: "all", seats, drawIn, center: { big: "Open" }, rim: `Opened ${day(v.opensAt)}`, label: giver ? `${giver} made yours` : "Open for everyone" };
+    i === mySeat ? { name: m.handle, face: faceNow(m, me(m, v)), you: true } : mySeat >= 0 && i === giverOf(mySeat, n) && giver?.handle ? { name: giver.handle, face: faceNow(m, v.members.find((x) => x.ivk === giver.ivk)), mark: true } : { hidden: true });
+  return { shape: "loop", lines: "all", seats, drawIn, center: { big: "Open" }, rim: `Opened ${day(v.opensAt)}`, label: giver?.handle ? `${giver.handle} made yours` : "Open for everyone" };
 }
 
