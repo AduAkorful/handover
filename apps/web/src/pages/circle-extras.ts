@@ -2,10 +2,11 @@
 // (promise, chip in, commission, backups, makers on call, shelf, notes, pot, run again, letters,
 // birthdays, leave or cancel).
 import { Buyer, type CircleView, type HatCheck, KEYS, type Member, type ShelfItem, verifiedReviews } from "../../../../packages/client/src/index.ts";
-import { adopt, honoreeOf, inCircle, isHost, LABELS, me, myMaker, pieceWord, promiseLater, roundsOf } from "../circles.ts";
-import { action, avatar, ckb, dayTime, field, h, icon, message, parseCkb, plural, short, stars, toast } from "../dom.ts";
+import { adopt, honoreeOf, inCircle, isHost, LABELS, lastView, me, myMaker, pieceWord, promiseLater, roundsOf, tickAll } from "../circles.ts";
+import { action, avatar, ckb, dayTime, dialog, field, h, icon, message, parseCkb, plural, short, stars, toast } from "../dom.ts";
 import { titleOf, unpack } from "../envelope.ts";
 import { api, now, payer, store, toHandle } from "../env.ts";
+import { faceOf, myPicture, picturePicker } from "../pictures.ts";
 import { payReady } from "./connect.ts";
 import { askMaker, pieceBody, sealForm } from "./pieces.ts";
 import { rememberInvite } from "./start.ts";
@@ -30,12 +31,13 @@ export function peopleCard(m: Member, v: CircleView) {
   return h("div", { class: "card pad", style: "display:grid;gap:18px;align-content:start" },
     h("h2", null, "People"),
     h("div", { class: "people" }, people.map((x) => h("span", { class: "pp" },
-      avatar(x.handle, true), x.handle,
+      avatar(x.handle, true, faceOf(m, x)), x.handle,
       x.id === m.memberId ? h("span", { class: "muted" }, "(you)") : null,
       x.id === v.hostMemberId ? h("span", { class: "muted" }, "· host") : null,
       x.state === "PENDING" ? h("span", { class: "muted" }, "· promise not set aside yet") : null,
       x.role === "honoree" ? h("span", { class: "muted" }, `· ${m.role === "honoree" ? "the letters are for you" : "for them"}`) : null,
       showSeal && x.role === "member" && x.sealed ? h("span", { class: "tick", title: "Sealed", "aria-label": "sealed" }, icon("check")) : null))),
+    mine && m.circleKey && v.state !== "CANCELLED" ? h("div", null, h("button", { class: "btn alt sm", type: "button", onclick: () => pictureDialog(m) }, icon("camera"), mine.picture || myPicture()?.jpeg ? "Change your picture" : "Add your picture")) : null,
     v.hidden ? h("p", { class: "small muted", style: "margin:0" }, `${plural(v.hidden.writers, "person")} writing. ${v.settings.names === "never" ? "Names are never shown." : "You'll see who when it opens."}`) : null,
     v.withRecord && isHost(m, v) ? h("p", { class: "small muted", style: "margin:0" }, `${plural(v.withRecord, "person")} joined with a record.`) : null,
     h("h2", null, "This circle"),
@@ -51,6 +53,14 @@ export function peopleCard(m: Member, v: CircleView) {
       ...(s.record ? row("People with a record", `${s.record.min}+ pieces on time put down ${s.record.share === "half" ? "half" : "nothing"}`) : []),
       ...row("Names", LABELS.names[s.names])),
     secretBox(m, v));
+}
+
+function pictureDialog(m: Member) {
+  dialog("Your picture", (close) => [
+    h("p", { class: "muted", style: "margin:0" }, "It goes next to your name in every circle you're in. Only people in those circles can see it."),
+    picturePicker(() => m.handle, () => void tickAll()),
+    h("div", { class: "row" }, h("button", { class: "btn", type: "button", onclick: close }, "Done")),
+  ]);
 }
 
 function secretBox(m: Member, v: CircleView) {
@@ -358,18 +368,18 @@ function onCallBox(m: Member, v: CircleView) {
 }
 
 async function shelfBox(m: Member, o: Opts) {
-  let items;
-  try { items = await m.shelf(); } catch (e) { return box("The shelf", p(message(e))); }
+  let items, v: CircleView;
+  try { [items, v] = await Promise.all([m.shelf(), lastView(m.cid) ?? m.view()]); } catch (e) { return box("The shelf", p(message(e))); }
   const err = h("p", { class: "err", role: "alert" });
   return box("The shelf",
     p(items.length ? "What people chose to share with the circle." : "Nothing here yet. Put something you got on the shelf to share it with the circle."),
-    ...items.map((it) => shelfItem(it, o, it.mine ? action("Take it down", async () => { await m.removeFromShelf(it.id); await o.again(); }, { class: "plain sm", errEl: err }) : null)),
+    ...items.map((it) => shelfItem(m, v, it, o, it.mine ? action("Take it down", async () => { await m.removeFromShelf(it.id); await o.again(); }, { class: "plain sm", errEl: err }) : null)),
     err);
 }
 
-function shelfItem(it: ShelfItem, o: Opts, down: HTMLElement | null = null) {
+function shelfItem(m: Member, v: CircleView, it: ShelfItem, o: Opts, down: HTMLElement | null = null) {
   return h("div", { class: "piece" },
-      h("div", { class: "from" }, it.from?.handle ? avatar(it.from.handle, true) : icon("gift"), it.from?.handle ? `Made by ${it.from.handle}` : "From the circle", titleOf(it.name) ? h("span", { class: "muted" }, ` · ${it.name}`) : null),
+      h("div", { class: "from" }, it.from?.handle ? avatar(it.from.handle, true, faceOf(m, v.members.find((x) => x.ivk === it.from!.ivk))) : icon("gift"), it.from?.handle ? `Made by ${it.from.handle}` : "From the circle", titleOf(it.name) ? h("span", { class: "muted" }, ` · ${it.name}`) : null),
       pieceBody({ name: it.name, type: it.type ?? "application/octet-stream", content: it.content }, o.clean),
       it.maker ? askMaker(it.maker) : null,
       down);
@@ -401,8 +411,8 @@ function roundShelf(m: Member, o: Opts) {
     if (!d.open || d.dataset.read) return;
     d.dataset.read = "1";
     try {
-      const items = await m.shelf();
-      body.replaceChildren(...(items.length ? items.map((it) => shelfItem(it, o)) : [p("Nothing was put on it.")]));
+      const [items, v] = await Promise.all([m.shelf(), lastView(m.cid) ?? m.view()]);
+      body.replaceChildren(...(items.length ? items.map((it) => shelfItem(m, v, it, o)) : [p("Nothing was put on it.")]));
     } catch (e) { delete d.dataset.read; body.replaceChildren(p(message(e))); }
   });
   return d;
