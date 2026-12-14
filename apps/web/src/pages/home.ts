@@ -11,6 +11,9 @@ import type { Page } from "../main.ts";
 import { cardPicture, liveRing } from "../ring.ts";
 import { templateTiles } from "./start.ts";
 
+/** The invitations last shown, kept up while they're read again. */
+let lastInvites: Node[] = [];
+
 interface Loaded { cid: string; m: Member | null; v: CircleView | null }
 
 export const home: Page = async (_, ctx) => {
@@ -30,7 +33,9 @@ export const home: Page = async (_, ctx) => {
   const live = loaded.filter((x): x is Loaded & { m: Member; v: CircleView } => !!x.m && !!x.v);
   const steps = live.map((x) => ({ ...x, step: nextStep(x.m, x.v) })).filter((x) => x.step);
   const top = steps[0];
-  const invites = await invitations(live);
+  // Reading every circle's invitations takes a moment, so the page doesn't wait for them.
+  const invites = h("div", { style: "display:contents" }, ...lastInvites);
+  void invitations(live).then((got) => { lastInvites = got; invites.replaceChildren(...got); }).catch((e) => console.error(e));
 
   return [
     h("div", { class: "page-head" }, h("h1", null, "Your circles"), h("a", { class: "btn", href: "#/new" }, icon("plus"), "Start a circle")),
@@ -44,7 +49,7 @@ export const home: Page = async (_, ctx) => {
           h("a", { class: "btn", href: `#/circle/${top.cid}` }, "Open circle"),
           steps.length > 1 ? h("span", { class: "small muted" }, `${plural(steps.length - 1, "more thing")} waiting below`) : null),
       )) : null,
-    ...invites,
+    invites,
     h("div", { class: "grid" }, loaded.map(card)),
     h("div", { class: "sech" }, h("h2", null, "Start something new")),
     templateTiles(),
