@@ -23,7 +23,7 @@ type Hat = HatCheck & { lock: { finalList: string[] }; seat: number };
 const openedPieces = new Map<string, OpenedPiece[]>();
 const hats = new Map<string, Hat>();
 /** The first look at a big draw checks everyone's shuffle, which takes seconds: the page doesn't wait longer than this. */
-const SLOW = 500;
+const SLOW = 150;
 const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export const circlePage: Page = async ([cid, query], ctx) => {
@@ -50,7 +50,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
   const clean = (fn: () => void) => blobs.push(fn);
   ctx.cleanup(() => blobs.forEach((f) => f()));
   let panelKey = "", moreKey = "", moreLive: (() => Promise<void>)[] = [];
-  let drawTimer = 0;
+  let drawTimer = 0, moreTurn = 0;
   ctx.cleanup(() => clearInterval(drawTimer));
   let busy = false, missed: "no" | "yes" | "force" = "no", closed = false, checking = false;
   ctx.cleanup(() => { closed = true; });
@@ -94,15 +94,19 @@ export const circlePage: Page = async ([cid, query], ctx) => {
         live = [];
         panel.replaceChildren(...(await buildPanel()));
       } else {
-        for (const f of live) await f().catch(() => {});
+        await Promise.all(live.map((f) => f().catch(() => {})));
       }
       const people = peopleCard(m, v);
       const extra = [key, v.runsAgain, v.onCall.join()].join("|");
       if (force || extra !== moreKey) {
         moreKey = extra;
         moreLive = [];
-        const card = await moreCard(m, v, { clean, again, live: (f) => moreLive.push(f), lettersFor: params.get("letters") });
-        more.replaceChildren(...(card ? [card] : []));
+        const mine = ++moreTurn;
+        const made = moreCard(m, v, { clean, again, live: (f) => moreLive.push(f), lettersFor: params.get("letters") })
+          .then((card) => { if (mine === moreTurn && !closed) more.replaceChildren(...(card ? [card] : [])); });
+        // The first time, the circle shows without waiting for the extras below it.
+        if (more.isConnected) await made;
+        else made.catch((e) => console.error(e));
       }
       below.replaceChildren(people, more);
       const next = nextMoment(v);
@@ -111,7 +115,8 @@ export const circlePage: Page = async ([cid, query], ctx) => {
     } finally {
       busy = false;
     }
-    if (missed !== "no" && !closed) { const all = missed === "force"; missed = "no"; await paint(all); }
+    // Not waited for: a page still on its way shows what it has, then catches up.
+    if (missed !== "no" && !closed) { const all = missed === "force"; missed = "no"; void paint(all).catch((e) => console.error(e)); }
   }
 
   async function buildPanel(): Promise<Node[]> {
@@ -286,7 +291,7 @@ export const circlePage: Page = async ([cid, query], ctx) => {
               : mine.waiting.unpaid ? "Nothing arrived for you. Someone in the circle may make one for you." : "Nothing arrived for you. We're finding a backup maker.");
           else if (!letters && v.settings.miss === "none" && (await m.arrived())?.length === 0) say("Nothing was sealed for you this time.");
         };
-        await fill().catch(() => {});
+        await Promise.race([fill().catch(() => {}), pause(SLOW)]);
         live.push(fill);
         out.push(slot);
       }
