@@ -29,9 +29,17 @@ const site = address("SITE", process.env.SITE ?? (onVercel && `https://${onVerce
 const hubApi = address("HUB_API", process.env.HUB_API);
 const api = hubApi.href.replace(/\/+$/, "");
 
-const hub = await fetch(`${api}/hub`, { signal: AbortSignal.timeout(15_000) })
-  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`it answered ${r.status}`))))
-  .catch((e) => stop(`the hub at ${api} isn't answering (${e.message}). Start it first.`));
+// One push can deploy both, and the hub closes for a minute or so while it restarts: wait for it.
+const ask = () => fetch(`${api}/hub`, { signal: AbortSignal.timeout(15_000) })
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`it answered ${r.status}`))));
+const giveUpAt = Date.now() + (onVercel ? 4 * 60_000 : 0);
+let hub: any;
+while (!hub) {
+  hub = await ask().catch(async (e) => {
+    if (Date.now() >= giveUpAt) return stop(`the hub at ${api} isn't answering (${e.message}). Start it first.`);
+    await new Promise((r) => setTimeout(r, 5_000));
+  });
+}
 if (!hub.node) stop("the hub doesn't say where wallets reach it, so nobody could put down a promise. Start it with HUB_NODE_AT.");
 if (!local(hubApi) && !/\/wss(\/|$)/.test(hub.node.address)) stop(`wallets reach the hub at ${hub.node.address}, and a page on https can only use a /wss address. Change HUB_NODE_AT.`);
 
