@@ -31,6 +31,8 @@ const CHIP_IN_NOTE_BYTES = cc.CHIP_IN_NOTE_BYTES;
 const NEXT_PURPOSE = "next";
 /** Under the circle key: a member's birthday, day and month (§4.10.4). */
 const BIRTHDAY_PURPOSE = "birthday";
+/** Under the circle key: a member's picture. It names whose it is, so the hub can't show one person's as another's. */
+const picturePurpose = (ivk: Hex) => `picture/${ivk}`;
 /** The app reminds members of a birthday this far ahead. */
 export const BIRTHDAY_REMINDER_DAYS = 14;
 /** Joining shuffles the newest list; if people keep getting in first, this is when to give up. */
@@ -1144,6 +1146,20 @@ export class Member {
       birthday = toBase64(await cc.sealForCircle(hexBytes(this.needCircleKey()), this.cid, BIRTHDAY_PURPOSE, cc.pad(te.encode(`${b.day}-${b.month}`), cc.BIRTHDAY_BYTES)));
     }
     return this.api.circles.birthday(this.cid, await this.signed("birthday", { birthday }));
+  }
+
+  /** Show the circle a picture, sealed under the circle key and always the same size; null takes it down. */
+  async setPicture(picture: Uint8Array | null) {
+    const sealed = picture && toBase64(await cc.sealForCircle(hexBytes(this.needCircleKey()), this.cid, picturePurpose(this.s.ivk.publicKey), cc.pad(picture, cc.PICTURE_BYTES)));
+    return this.api.circles.postPicture(this.cid, await this.signed("picture", { picture: sealed }));
+  }
+
+  /** A member's picture, checked against the hash in the view and opened. Null if they have none, or this device has no circle key. */
+  async picture(of: Pick<CircleView["members"][number], "ivk" | "picture">): Promise<Uint8Array | null> {
+    if (!of.picture || !this.s.circleKey) return null;
+    const sealed = await this.api.circles.picture(this.cid, of.picture);
+    if (!sameSha(await sha256(sealed), of.picture)) throw new VerificationError("a picture isn't the one the hub named");
+    return cc.unpad(await cc.openForCircle(hexBytes(this.s.circleKey), this.cid, picturePurpose(of.ivk), sealed));
   }
 
   /** Members' birthdays, opened under the circle key. */
