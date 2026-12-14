@@ -5,6 +5,7 @@ import { adopt, LABELS, myCids, myRecord, promiseLater, template } from "../circ
 import { ckb, day, dayTime, field, h, icon, message, plural, toast } from "../dom.ts";
 import { api, HANDLE, memberOpts, myName, payer, setMyName, store, toHandle } from "../env.ts";
 import type { Page } from "../main.ts";
+import { picturePicker } from "../pictures.ts";
 import { places } from "../letters.ts";
 import { liveRing, type Seat } from "../ring.ts";
 
@@ -97,7 +98,7 @@ export const join: Page = async ([code, circleKey, honoreeCode], ctx) => {
         honoree ? null : h("h2", null, "How it works"),
         honoree ? null : rules(pub, s, word),
         money, s.record && record.length >= s.record.min ? chooser() : null,
-        nameField, cardField, err, btn,
+        nameField, honoree ? null : pictureField(s), cardField, err, btn,
         h("p", { class: "small muted" }, "Everything you make is sealed on your device. Nobody can peek, not even us."))),
   ];
 
@@ -120,6 +121,11 @@ export const join: Page = async ([code, circleKey, honoreeCode], ctx) => {
       said);
   }
 };
+
+function pictureField(s: CircleSettingsView) {
+  return h("div", { class: "field" }, h("span", null, "Your picture ", h("span", { class: "muted", style: "font-weight:400" }, "(optional)")), picturePicker(myName, () => {}),
+    h("small", null, s.who === "one" ? `Only the others writing can see it. ${s.honoree} can't.` : "Only people in your circles can see it."));
+}
 
 function rules(pub: PublicCircleView, s: CircleSettingsView, word: string) {
   const li = (ic: string, ...t: (string | Node)[]) => h("li", { class: "li", style: "flex-wrap:nowrap;align-items:flex-start" }, icon(ic), h("span", null, ...t));
