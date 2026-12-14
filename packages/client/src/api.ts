@@ -195,7 +195,7 @@ export interface CircleView {
   cid: Hex; code: string; name: string; template: string; settings: CircleSettingsView; state: CircleState;
   promiseAmount: string; joinBy: number; sealBy: number; opensAt: number; hostMemberId: number;
   draw: DrawKind; drawAttempt: number; locked: boolean; recordTxHash: string | null; openingPublic: Hex | null;
-  members: { id: number; handle: string; role: "member" | "honoree"; state: string; ik: Hex; ivk: Hex; sealed: boolean; birthday: string | null }[];
+  members: { id: number; handle: string; role: "member" | "honoree"; state: string; ik: Hex; ivk: Hex; sealed: boolean; birthday: string | null; /** Its sealed picture's SHA-256. */ picture?: string | null }[];
   /** Letters, for anyone who isn't a writer: the writers are left out of `members` and only counted here. */
   hidden: null | { writers: number; sealed: number };
   /** The circle this one was made after (a next round, or letters from a circle). */
@@ -289,6 +289,11 @@ export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.
     if (!res.ok) throw new ApiError(res.status, json.error ?? res.statusText);
     return json as T;
   }
+  async function bytes(path: string): Promise<Uint8Array> {
+    const res = await fetchImpl(base + path);
+    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as any).error ?? res.statusText);
+    return new Uint8Array(await res.arrayBuffer());
+  }
   const get = <T>(p: string) => call<T>("GET", p);
   const post = <T>(p: string, b: unknown = {}) => call<T>("POST", p, b);
   const del = <T>(p: string, b: unknown = {}) => call<T>("DELETE", p, b);
@@ -362,11 +367,7 @@ export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.
       postCard: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/cards`, b),
       pieces: (cid: string) => get<{ pieces: { tag: string; body: string }[] }>(`/circles/${cid}/pieces`),
       postPiece: (cid: string, b: SignedBody) => post<{ ok: true; sealedAt: number }>(`/circles/${cid}/pieces`, b),
-      async body(cid: string, sha256: string): Promise<Uint8Array> {
-        const res = await fetchImpl(`${base}/circles/${cid}/bodies/${sha256.replace(/^0x/, "")}`);
-        if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as any).error ?? res.statusText);
-        return new Uint8Array(await res.arrayBuffer());
-      },
+      body: (cid: string, sha256: string) => bytes(`/circles/${cid}/bodies/${sha256.replace(/^0x/, "")}`),
       opening: (cid: string) =>
         get<{ openingPrivate: Hex | null; openingPublic: Hex; backups: { requestId: number; preimage: Hex }[] }>(`/circles/${cid}/opening`),
       waiting: (cid: string) => get<WaitingView>(`/circles/${cid}/waiting`),
@@ -392,6 +393,8 @@ export function createApi(baseUrl: string, fetchImpl: typeof fetch = globalThis.
       letters: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/letters`, b),
       invites: (cid: string) => get<{ invites: string[] }>(`/circles/${cid}/invites`),
       birthday: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/birthday`, b),
+      postPicture: (cid: string, b: SignedBody) => post<{ ok: true }>(`/circles/${cid}/picture`, b),
+      picture: (cid: string, sha256: string) => bytes(`/circles/${cid}/pictures/${sha256}`),
       /** A backup maker's thank-you notes for one backup they made. */
       thanks: (requestId: number) => get<{ cid: Hex; notes: string[] }>(`/requests/${requestId}/thanks`),
     },
