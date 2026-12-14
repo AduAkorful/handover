@@ -81,8 +81,9 @@ function chrome(section: string) {
   document.getElementById("me")!.replaceChildren(...[
     walletButton(),
     themeButton(),
-    h("a", { class: "btn ghost sm iconbtn", title: "Settings", href: "#/settings", "aria-current": section === "settings" ? "page" : null }, icon("gear"), h("span", { class: "sr" }, "Settings")),
-    name ? h("a", { href: "#/settings", class: "av", style: `--h:${hue(name)}`, "aria-label": `You, ${name}`, id: "you" }) : null,
+    // Once you have a name, the circle with your picture or letter opens Settings instead.
+    name ? null : h("a", { class: "btn ghost sm iconbtn", title: "Settings", href: "#/settings", "aria-current": section === "settings" ? "page" : null }, icon("gear"), h("span", { class: "sr" }, "Settings")),
+    name ? h("a", { href: "#/settings", class: "av", style: `--h:${hue(name)}`, title: "Settings", "aria-label": `Settings, ${name}`, "aria-current": section === "settings" ? "page" : null, id: "you" }) : null,
   ].filter((x) => x !== null));
   you();
 }
