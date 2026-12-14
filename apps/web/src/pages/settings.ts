@@ -2,6 +2,8 @@
 import { action, download, field, h, toast } from "../dom.ts";
 import { HANDLE, myName, setMyName, store, toHandle } from "../env.ts";
 import { WALLET_KEY } from "../wallet.ts";
+import { tickAll } from "../circles.ts";
+import { picturePicker } from "../pictures.ts";
 import { walletSettings } from "./connect.ts";
 import type { Page } from "../main.ts";
 
@@ -19,7 +21,8 @@ export const settings: Page = async (_, ctx) => {
     h("div", { class: "page-head" }, h("div", null, h("h1", null, "Settings"))),
     h("div", { class: "mgrid" },
       h("div", { class: "card pad", style: "display:grid;gap:14px;align-content:start" },
-        h("h2", null, "Your name in circles"),
+        h("h2", null, "You in circles"),
+        h("div", { class: "field" }, h("span", null, "Picture"), picturePicker(myName, () => void tickAll()), h("small", null, "Shown next to your name in every circle you're in. Only people in those circles can see it, and we can't.")),
         field("Name", name, "Lowercase letters, numbers and _. New circles use it; circles you're already in keep the name you joined with."),
         nameErr,
         action("Save name", () => {
