@@ -299,11 +299,14 @@ export class Member {
   /** At joining: how many of the presented statements counted, and the share of the promise put down (1, 0.5 or 0). */
   joined?: { recordCount: number; share: number };
 
+  /** The circle as it was when this device loaded it, so nobody has to ask again straight after. */
+  first?: CircleView;
+
   static async load(api: HandoverApi, store: SecretStore, payer: Payer, cid: string, opts: MemberOptions = {}) {
     const s = await store.get<CircleSecrets>(CIRCLE_KEYS.circle(cid));
     if (!s) throw new Error(`this device isn't in circle ${cid}`);
     const m = new Member(api, store, payer, s, opts);
-    const me = (await m.view()).members.find((x) => x.id === s.memberId);
+    const me = (m.first = await m.view()).members.find((x) => x.id === s.memberId);
     if (me && (me.ik !== s.ik.publicKey || me.ivk !== s.ivk.publicKey)) throw new VerificationError("the hub's keys for you don't match this device");
     return m;
   }

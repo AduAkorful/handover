@@ -24,7 +24,10 @@ export async function myCids(): Promise<string[]> {
 export function memberFor(cid: string): Promise<Member> {
   let p = members.get(cid);
   if (!p) {
-    p = Member.load(api, store, payer(), cid, memberOpts());
+    p = Member.load(api, store, payer(), cid, memberOpts()).then((m) => {
+      if (m.first && !views.has(cid)) { views.set(cid, m.first); sigs.set(cid, JSON.stringify(m.first)); }
+      return m;
+    });
     p.catch((e) => {
       members.delete(cid);
       if (e instanceof ApiError && e.status === 404) gone.add(cid);
@@ -114,6 +117,7 @@ export async function forget(cid: string) {
   await store.delete(CIRCLE_KEYS.circle(cid));
   members.delete(cid);
   views.delete(cid);
+  sigs.delete(cid);
   gone.delete(cid);
 }
 
