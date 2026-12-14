@@ -10,7 +10,6 @@ services:
     startCommand: exec infra/render/start.sh
     healthCheckPath: /health
     autoDeployTrigger: "off" # each deploy closes the hub for a minute or so: pick the moment
-    maxShutdownDelaySeconds: 60
     disk:
       name: data
       mountPath: /data
