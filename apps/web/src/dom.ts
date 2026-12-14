@@ -159,6 +159,7 @@ const ICONS: Record<string, [string, Record<string, string | number>][]> = {
   gear: [["path", { d: "M10.0 5.7L10.4 2.7L13.6 2.7L14.0 5.7L15.1 6.2L17.4 4.3L19.7 6.6L17.8 8.9L18.3 10.0L21.3 10.4L21.3 13.6L18.3 14.0L17.8 15.1L19.7 17.4L17.4 19.7L15.1 17.8L14.0 18.3L13.6 21.3L10.4 21.3L10.0 18.3L8.9 17.8L6.6 19.7L4.3 17.4L6.2 15.1L5.7 14.0L2.7 13.6L2.7 10.4L5.7 10.0L6.2 8.9L4.3 6.6L6.6 4.3L8.9 6.2z" }], ["circle", { cx: 12, cy: 12, r: 2.8 }]],
   sun: [["circle", { cx: 12, cy: 12, r: 4 }], ["path", { d: "M12 2v2.5M12 19.5v2.5M2 12h2.5M19.5 12h2.5M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.100l1.8-1.8M17.3 6.7l1.8-1.8" }]],
   moon: [["path", { d: "M20.5 14.2A8.5 8.5 0 1 1 9.8 3.5a6.8 6.8 0 0 0 10.7 10.7z" }]],
+  camera: [["path", { d: "M4 8h3l1.6-2.5h6.8L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z" }], ["circle", { cx: 12, cy: 13, r: 3.4 }]],
   copy: [["rect", { x: 9, y: 9, width: 11, height: 11, rx: 2 }], ["path", { d: "M15 6V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h1" }]],
   link: [["path", { d: "M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1" }]],
   send: [["path", { d: "M21 3L10 14M21 3l-7 18-4-7-7-4z" }]],
@@ -189,8 +190,12 @@ export function hue(name: string) {
 const TINTS = "handover.tints";
 const given = new Map<string, number>((() => { try { return JSON.parse(localStorage.getItem(TINTS) ?? "[]"); } catch { return []; } })());
 
-export function avatar(name: string, small = false) {
-  return h("span", { class: `av${small ? " sm" : ""}`, style: `--h:${hue(name)}`, "aria-hidden": "true" }, (name[0] ?? "?").toUpperCase());
+/** Someone's picture, or the first letter of their name until there is one. */
+export function avatar(name: string, small = false, picture: string | Promise<string | null> | null = null) {
+  const el = h("span", { class: `av${small ? " sm" : ""}`, style: `--h:${hue(name)}`, "aria-hidden": "true" }, (name[0] ?? "?").toUpperCase());
+  const put = (src: string | null) => { if (src) el.replaceChildren(h("img", { src, alt: "", decoding: "sync" })); };
+  if (picture instanceof Promise) void picture.then(put); else put(picture);
+  return el;
 }
 
 /** Dates as people say them: "Sat 12 Dec, 8 pm". */

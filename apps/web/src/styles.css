@@ -152,6 +152,12 @@ nav.tabs { display: flex; gap: 4px; margin-left: 12px; }
 .av { --h: 200; width: 40px; height: 40px; border-radius: 50%; display: inline-grid; place-items: center; flex: none; background: hsl(var(--h) 42% 75%); color: #141414;
   font-weight: 700; font-size: 14px; border: 1px solid var(--ink); text-decoration: none; }
 .av.sm { width: 30px; height: 30px; font-size: 12px; }
+.av { overflow: hidden; }
+.av img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.picker { display: flex; align-items: center; gap: 14px; }
+.picker .av { width: 72px; height: 72px; font-size: 26px; }
+.picker .av.none { background: var(--card2); color: var(--muted); border-style: dashed; }
+.picker .err:empty { display: none; }
 main { max-width: 1240px; margin: 0 auto; padding: 8px max(16px, 4vw) 120px; display: block; }
 .tabbar { display: none; }
 
