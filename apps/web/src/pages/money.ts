@@ -23,6 +23,12 @@ export const money: Page = async (_, ctx) => {
     try { ready = (await n.listChannels()).reduce((x, c) => x + (c.state === "ChannelReady" ? c.canSend : 0n), 0n); } catch { ready = null; }
   }
 
+  const recorded = myRecord();
+  // The hub's name is only needed to check a record.
+  const summed = recorded.then(async (record) => {
+    const hub = record.length ? await api.hub().catch(() => null) : null;
+    return summarizeRecord(record.map((r) => r.statement), hub?.publicKey ?? undefined);
+  });
   const rows = (await Promise.all((await myCids()).map(async (cid) => {
     try {
       const m = await memberFor(cid);
@@ -36,9 +42,7 @@ export const money: Page = async (_, ctx) => {
   const past = rows.filter((r) => !SET_ASIDE.has(r.pr.state) && r.pr.state !== "CREATED");
   const total = aside.reduce((n, r) => n + BigInt(r.pr.amount), 0n);
 
-  const record = await myRecord();
-  const hub = await api.hub().catch(() => ({ publicKey: null }));
-  const sum = await summarizeRecord(record.map((r) => r.statement), hub.publicKey ?? undefined);
+  const record = await recorded, sum = await summed;
 
   const when = (r: (typeof rows)[number]) => ({
     AWAITING_PAYMENT: "Waiting for you to set it aside", HELD: `Back by itself when sealing closes, ${day(r.v.sealBy)}, if yours is sealed`,
