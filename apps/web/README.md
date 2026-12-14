@@ -66,7 +66,7 @@ against the dev server.
 
 Built files are named after their contents, so browsers keep them for good and fetch only what changed.
 Fiber's program, which its package carries as text inside a script, becomes a file of its own: about
-4 MB to download instead of 7. The build stops if a new version of the package is laid out differently.
+5.5 MB to download instead of 7. The build stops if a new version of the package is laid out differently.
 
 ### Letting a phone or a friend open an invite link
 
