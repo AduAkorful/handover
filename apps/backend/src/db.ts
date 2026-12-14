@@ -252,6 +252,14 @@ create table if not exists members (
   unique (circle_id, ivk)
 );
 
+-- A member's picture, sealed under the circle key. Kept out of members, which every look at a
+-- circle reads. A new table needs no new schema version: "if not exists" adds it to a live database.
+create table if not exists pictures (
+  member_id integer primary key references members(id),
+  sha256    text not null,
+  blob      blob not null
+);
+
 create table if not exists onions (
   circle_id integer not null references circles(id),
   attempt   integer not null,
