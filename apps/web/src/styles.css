@@ -191,6 +191,13 @@ main { max-width: 1240px; margin: 0 auto; padding: 8px max(16px, 4vw) 120px; dis
 .ok { color: var(--ok); }
 .empty { padding: 28px; text-align: center; color: var(--muted); display: grid; gap: 12px; justify-items: center; }
 .loading { color: var(--muted); padding: 40px 0; }
+.waiting { display: grid; gap: 18px; padding-top: 34px; }
+.waiting i { display: block; border-radius: 18px; background: var(--muted); opacity: .13; animation: waiting 1.4s ease-in-out infinite alternate; }
+.waiting i:nth-of-type(1) { width: min(60%, 380px); height: 46px; }
+.waiting i:nth-of-type(2) { height: 220px; animation-delay: .15s; }
+.waiting i:nth-of-type(3) { height: 120px; animation-delay: .3s; }
+@keyframes waiting { to { opacity: .22; } }
+@media (prefers-reduced-motion: reduce) { .waiting i { animation: none; } }
 
 /* forms */
 label.lb, .field > span { font-weight: 650; font-size: 15px; display: block; margin-bottom: 6px; }

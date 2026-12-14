@@ -57,6 +57,7 @@ const app = document.getElementById("app")!;
 const testbar = document.getElementById("testbar")!;
 let cleanups: (() => void)[] = [];
 let turn = 0;
+let shown: string | null = null;
 
 function themeButton() {
   const b = h("button", { class: "btn ghost sm iconbtn", type: "button" });
@@ -95,6 +96,10 @@ function setTest(label?: string, fn?: () => Promise<void>) {
   testbar.replaceChildren(h("span", null, h("b", null, "Test version. "), "Test money on this computer. Circles' dates are days apart, so this bar can move their clock ahead."), ...(b ? [b] : []));
 }
 
+/** How long a page may take before the old one makes way for a sign that it's coming. */
+const PATIENCE_MS = 150;
+const waiting = () => h("div", { class: "waiting", role: "status" }, h("span", { class: "sr" }, "One moment…"), h("i", null), h("i", null), h("i", null));
+
 async function render() {
   const mine = ++turn;
   for (const fn of cleanups.splice(0)) fn();
@@ -107,15 +112,19 @@ async function render() {
     refresh: render,
     testAction: (label, fn) => { if (mine === turn) setTest(label, fn); },
   };
+  // A page redrawing itself stays up until the new one is ready. Going somewhere else shouldn't look stuck.
+  const moved = path !== shown;
+  shown = path;
+  const slow = setTimeout(() => { if (moved && mine === turn) { app.replaceChildren(waiting()); window.scrollTo(0, 0); } }, app.querySelector(".loading") ? 0 : PATIENCE_MS);
   let nodes: (Node | null)[];
   try {
     if (!hit) throw new Error("There's no page at this address.");
-    if (!app.firstChild) app.replaceChildren(h("p", { class: "loading" }, "One moment…"));
     nodes = await hit.page(hit.m!.slice(1).map((x) => x ?? ""), ctx);
   } catch (e) {
     console.error(e);
     nodes = [h("div", { class: "page-head" }, h("div", null, h("h1", null, "That didn't work."), h("p", null, message(e)))), h("a", { class: "btn alt", href: "#/" }, "Back to your circles")];
   }
+  clearTimeout(slow);
   if (mine !== turn) return;
   let swapped = false;
   const swap = () => {
