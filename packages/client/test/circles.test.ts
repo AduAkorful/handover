@@ -752,3 +752,18 @@ test("names never: shelf items are all one size, and a thank-you reaches its mak
   assert.notEqual(maker, ama);
   assert.equal(opened[ms.indexOf(maker)][0], "Thank you, whoever you are.");
 });
+
+test("pictures: members see each other's over HTTP, a device without the circle key sees none, and one can be taken down", async () => {
+  const [host, ama] = await loopCircle("host", ["ama", "kofi", "esi"]);
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0, 1, 2, 0x80, 0, 0]); // ends like padding does
+  await ama.setPicture(jpeg);
+  const hers = async () => (await host.view()).members.find((m) => m.handle === "ama")!;
+  assert.deepEqual(new Uint8Array((await host.picture(await hers()))!), jpeg);
+  const kofi = (await host.view()).members.find((m) => m.handle === "kofi")!;
+  assert.equal(await host.picture(kofi), null);
+  // The hub passing hers off as kofi's.
+  await assert.rejects(host.picture({ ...kofi, picture: (await hers()).picture }));
+  await assert.rejects(ama.setPicture(new Uint8Array(24 * 1024)), /too large/);
+  await ama.setPicture(null);
+  assert.equal((await hers()).picture, null);
+});
