@@ -1380,3 +1380,64 @@ test("birthdays: sealed under the circle key, one size; the hub only stores the 
   assert.equal(td.decode(cc.unpad(await cc.openForCircle(C, c.cid, "birthday", unb64(m.birthday!)))), "3-3");
   assert.equal(svc.view(c.cid).members.find((x) => x.id === ps[0].id)!.birthday, null);
 });
+
+const sealedPicture = async (C: Uint8Array, cid: string, p: Person, text: string) => cc.sealForCircle(C, cid, `picture/${p.ivk.publicKey}`, cc.pad(te.encode(text), cc.PICTURE_BYTES));
+
+test("pictures: sealed, one size, signed by whose it is, and gone once changed, taken down or their owner leaves", async () => {
+  const { c, ps } = await fullCircle(3);
+  const C = cc.newSecret32(), [, ana, ben] = ps;
+  const seen = (p: Person) => svc.view(c.cid).members.find((x) => x.id === p.id)?.picture;
+  const first = await sealedPicture(C, c.cid, ana, "ana"), second = await sealedPicture(C, c.cid, ana, "ana again");
+  assert.equal(first.length, second.length);
+  await assert.rejects(svc.setPicture(c.cid, await signed(ana, c.cid, "picture", { picture: b64(first.subarray(1)) })), new RegExp(`${cc.SEALED_PICTURE_BYTES} bytes`));
+  const asBen = { ...(await signed(ana, c.cid, "picture", { picture: b64(first) })), member: ben.id! };
+  await assert.rejects(svc.setPicture(c.cid, asBen), /signature doesn't verify/);
+  assert.equal(seen(ana), null);
+
+  await svc.setPicture(c.cid, await signed(ana, c.cid, "picture", { picture: b64(first) }));
+  const was = seen(ana)!;
+  const bytes = new Uint8Array(svc.picture(c.cid, was));
+  assert.equal(td.decode(cc.unpad(await cc.openForCircle(C, c.cid, `picture/${ana.ivk.publicKey}`, bytes))), "ana");
+  await assert.rejects(cc.openForCircle(C, c.cid, `picture/${ben.ivk.publicKey}`, bytes), undefined, "it can't be passed off as ben's");
+  const other = await makeCircle(await person("host"));
+  assert.throws(() => svc.picture(other.cid, was), /no such picture/);
+
+  await svc.setPicture(c.cid, await signed(ana, c.cid, "picture", { picture: b64(second) }));
+  assert.notEqual(seen(ana), was);
+  assert.throws(() => svc.picture(c.cid, was), /no such picture/);
+  const now = seen(ana)!;
+  await svc.setPicture(c.cid, await signed(ana, c.cid, "picture", { picture: null }));
+  assert.equal(seen(ana), null);
+  assert.throws(() => svc.picture(c.cid, now), /no such picture/);
+
+  await svc.setPicture(c.cid, await signed(ben, c.cid, "picture", { picture: b64(await sealedPicture(C, c.cid, ben, "ben")) }));
+  await svc.leave(c.cid, await signed(ben, c.cid, "leave", {}));
+  assert.equal(svc.db.prepare("select count(*) n from pictures where member_id = ?").get(ben.id!)!.n, 0);
+});
+
+test("pictures: a letter writer's is as hidden as their name", async () => {
+  const host = await person("host"), dami = await person("dami");
+  const c = await makeCircle(host, {
+    template: "letters", settings: { who: "one", ask: "host", prompt: "A memory", seal: ["write"], miss: "none", names: "reveal" }, promiseAmount: "0",
+    honoree: { handle: "dami" }, sealBy: clock + 2 * DAY, opensAt: clock + 3 * DAY,
+  });
+  await join(c.cid, dami, { role: "honoree", honoreeCode: c.honoreeCode });
+  await svc.setPicture(c.cid, await signed(host, c.cid, "picture", { picture: b64(await sealedPicture(cc.newSecret32(), c.cid, host, "host")) }));
+  const sha = svc.db.prepare("select sha256 from pictures where member_id = ?").get(host.id!)!.sha256 as string;
+  assert.ok(JSON.stringify(await svc.viewAs(c.cid, await signed(host, c.cid, "view", {}))).includes(sha), "writers see each other's");
+  assert.ok(!JSON.stringify(svc.view(c.cid)).includes(sha), "nobody else is told it exists");
+  assert.ok(!JSON.stringify(await svc.viewAs(c.cid, await signed(dami, c.cid, "view", {}))).includes(sha), "least of all the person it's for");
+});
+
+test("pictures: a live database from before them gets the table and keeps its circles", async () => {
+  const { c } = await fullCircle(3);
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "circles-old-")), "old.db");
+  svc.db.exec(`vacuum into '${file}'`);
+  const raw = new DatabaseSync(file);
+  raw.exec("drop table pictures; pragma user_version = 9");
+  raw.close();
+  const db = openDb(file);
+  assert.equal(db.prepare("select count(*) n from pictures").get()!.n, 0);
+  assert.equal(db.prepare("select count(*) n from members m join circles c on c.id = m.circle_id where c.cid = ?").get(c.cid)!.n, 3);
+  db.close();
+});
