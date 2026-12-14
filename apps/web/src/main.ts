@@ -144,6 +144,8 @@ async function render() {
   } else swap();
 }
 
+// JoyID and the approval page come back to /index.html, which is the same page as the plain address.
+if (location.pathname === "/index.html") history.replaceState(null, "", `/${location.search}${location.hash}`);
 if (backFromJoyId()) {
   const said = await finishJoyId().catch((e) => { console.error(e); return message(e); });
   if (said) toast(said);
