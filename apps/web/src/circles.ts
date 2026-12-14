@@ -3,6 +3,7 @@
 import { ApiError, CIRCLE_KEYS, type CircleSettingsView, type CircleView, Deliverer, Member, type ShowedUpStatement } from "../../../packages/client/src/index.ts";
 import type { TEMPLATE_IDS } from "../../../packages/crypto/src/circles.ts";
 import { ckb, dayTime, message, toast } from "./dom.ts";
+import { myPicture, onFace, pictureBytes } from "./pictures.ts";
 import { api, CURRENCY, invoicer, memberOpts, NeedsRoom, payer, store, syncHub } from "./env.ts";
 
 const members = new Map<string, Promise<Member>>();
@@ -41,6 +42,7 @@ export function memberFor(cid: string): Promise<Member> {
 export function adopt(m: Member) {
   members.set(m.cid, Promise.resolve(m));
   gone.delete(m.cid);
+  void m.view().then((v) => sharePicture(m, v)).catch(() => {}); // the ticker sends it if this can't
 }
 
 export const lastView = (cid: string) => views.get(cid) ?? null;
@@ -63,6 +65,27 @@ async function read(m: Member): Promise<boolean> {
   if (sig === sigs.get(m.cid)) return false;
   sigs.set(m.cid, sig);
   return true;
+}
+
+onFace(announce);
+
+// ---------- your picture ----------
+
+/** Which of your pictures this device last sent to a circle. */
+const SHARED = (cid: string) => `handover.pictured.${cid}`;
+const RETRY_MS = 60_000;
+const retryAt = new Map<string, number>();
+
+/** Gives a circle the picture you chose on this device, or takes down the one you removed. True if it changed. */
+async function sharePicture(m: Member, v: CircleView): Promise<boolean> {
+  const mine = myPicture(), you = v.members.find((x) => x.id === m.memberId);
+  if (!mine || !m.circleKey || !you || localStorage.getItem(SHARED(m.cid)) === String(mine.at) || (retryAt.get(m.cid) ?? 0) > Date.now()) return false;
+  retryAt.set(m.cid, Date.now() + RETRY_MS);
+  const jpeg = pictureBytes(mine), send = jpeg != null || !!you.picture;
+  if (send) await m.setPicture(jpeg);
+  localStorage.setItem(SHARED(m.cid), String(mine.at));
+  retryAt.delete(m.cid);
+  return send;
 }
 
 /** Checking a big draw for the first time takes seconds: past this, pages hear where the circle is without waiting for it. */
@@ -89,6 +112,8 @@ export function tickAll(): Promise<void> {
             await step;
           }
           if (await read(m)) changed = true;
+          // A picture that can't be sent is no trouble worth telling anyone about: it's tried again.
+          if (await sharePicture(m, views.get(cid)!).catch(() => false) && (await read(m))) changed = true;
           if (stepError) throw stepError;
           if (errors.delete(cid)) changed = true;
         } catch (e) {
