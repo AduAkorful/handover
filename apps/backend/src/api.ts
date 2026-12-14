@@ -75,6 +75,7 @@ function circleRoutes(c: CircleService, node?: HubNode, site?: () => string | nu
     ["POST", route("/letters"), (m, b) => c.postLetters(m[1], b)],
     ["GET", route("/invites"), (m) => c.invites(m[1])],
     ["POST", route("/birthday"), (m, b) => c.setBirthday(m[1], b)],
+    ["POST", route("/picture"), (m, b) => c.setPicture(m[1], b)],
     ["GET", /^\/requests\/(\d+)\/thanks$/, (m) => c.thanksFor(Number(m[1]))],
     ["GET", /^\/deliverers\/(\d+)\/on-call$/, (m) => c.onCallFor(Number(m[1]))],
     ["GET", /^\/hub$/, () => ({ publicKey: c.hubKey?.publicKey ?? null, chain: c.chain, node: node ?? null, site: site?.() ?? null, now: c.now() })],
@@ -171,6 +172,14 @@ export function createApi(svc: Service, log: Logger, circles?: CircleService, no
         const file = circles!.bodyPath(body[1], body[2]);
         res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "public, max-age=31536000, immutable" });
         createReadStream(file).pipe(res);
+        return;
+      }
+      const picture = circles && url.pathname.match(/^\/circles\/(0x[0-9a-f]{32})\/pictures\/([0-9a-f]{64})$/);
+      if (req.method === "GET" && picture) {
+        const data = circles!.picture(picture[1], picture[2]);
+        // Kept by the browser that asked, not by anything in between: a picture can be taken down.
+        res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "private, max-age=86400, immutable" });
+        res.end(data);
         return;
       }
       // The ciphertext is public by design: only the settled buyer can decrypt it.
