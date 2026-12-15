@@ -16,11 +16,11 @@ const CKB = 100_000_000n;
 /** What each side of a connection must leave in it, for a return address of the usual length. */
 const RESERVE = 100n * CKB;
 const USUAL_ARGS = 20;
-/** The funding transaction's change must be a cell of its own (61 CKB), plus its fee. */
-const CHANGE = 62n * CKB;
 const TICK_MS = 4000, FIRST_TICK_MS = 1500, APART_MS = 30_000, START_MS = 60_000, CALL_MS = 60_000, RETRY_OPEN_MS = 20_000, STALLED_MS = 60_000, NEVER_SENT_MS = 600_000, MAX_OPENS = 6;
-/** Below this the rest can't be a cell of its own, so there's nothing to send back. */
-const SMALLEST_CELL = 61n * CKB;
+/** The least a cell for `lock` can hold: its own size, at 1 CKB a byte. A JoyID address needs 63. */
+const smallest = (lock: Ccc.Script) => BigInt(8 + 32 + 1 + (lock.args.length - 2) / 2) * CKB;
+/** Left in this page's wallet by the funding transaction. Enough that, on its own, it could still go home. */
+const change = (home: Ccc.Script) => smallest(home) + CKB;
 
 export type Kind = "joyid" | "test";
 /** Written before the money is sent, so a page closed at any moment still knows to expect it. */
@@ -195,9 +195,10 @@ export interface Cost { amount: bigint; kept: bigint; here: bigint; total: bigin
 export async function costOf(amount: bigint): Promise<Cost> {
   const s = (await load())!;
   const { home, signer } = await pageWallet(s);
-  const kept = reserve(home) + CHANGE, need = amount + kept - (await signer.getBalance());
-  // What's sent has to be a cell of its own, so never less than that.
-  const total = need <= 0n ? 0n : need < SMALLEST_CELL + CKB ? SMALLEST_CELL + CKB : need;
+  const kept = reserve(home) + change(home), need = amount + kept - (await signer.getBalance());
+  // What's sent has to be a cell of its own (in this page's wallet), so never less than that.
+  const least = smallest((await signer.getRecommendedAddressObj()).script) + CKB;
+  const total = need <= 0n ? 0n : need < least ? least : need;
   return { amount, kept, here: amount + kept > total ? amount + kept - total : 0n, total };
 }
 
@@ -257,7 +258,8 @@ async function step(): Promise<Status> {
   if (a.opens >= MAX_OPENS) return { phase: "trouble", ...here, note: "Your money arrived, but it couldn't be made ready to use. Disconnect to send it back to your wallet." };
   const { signer, client, home } = await pageWallet(s);
   const funding = BigInt(a.amount) + reserve(home);
-  if ((await signer.getBalance()) < funding + CHANGE) {
+  // What's left over stays in this page's wallet, so it only has to fit there.
+  if ((await signer.getBalance()) < funding + smallest((await signer.getRecommendedAddressObj()).script) + CKB) {
     // Never sent after all: stop expecting it. Were it to turn up later, the next top-up would use it.
     if (!a.opens && Date.now() - a.since > NEVER_SENT_MS && !(a.txHash && (await client.getTransaction(a.txHash)))) {
       delete s.adding;
@@ -280,7 +282,7 @@ async function leave(s: Saved, channels: ChannelInfo[]): Promise<Status> {
   }
   if (channels.length) return back;
   const { ccc, client, signer, home } = await pageWallet(s);
-  if (!s.leaving!.sweep && (await signer.getBalance()) >= SMALLEST_CELL + CKB) {
+  if (!s.leaving!.sweep && (await signer.getBalance()) >= smallest(home) + CKB / 1000n) {
     const tx = ccc.Transaction.from({ outputs: [{ lock: home }] });
     await tx.completeInputsAll(signer);
     await tx.completeFeeChangeToOutput(signer, 0);
@@ -345,14 +347,15 @@ export async function finishJoyId(): Promise<string> {
 }
 
 /** What's left in their wallet has to be a cell of its own. */
-async function enough(has: bigint, total: bigint) {
+async function enough(has: bigint, total: bigint, home: Ccc.Script) {
   const { ccc } = await ckbLib();
-  if (has < total + SMALLEST_CELL + CKB) throw new Error(`Your JoyID has ${ccc.fixedPointToString(has)} CKB. This takes ${ccc.fixedPointToString(total)}, and JoyID needs about 62 left over.`);
+  const left = smallest(home) + CKB;
+  if (has < total + left) throw new Error(`Your JoyID has ${ccc.fixedPointToString(has)} CKB. This takes ${ccc.fixedPointToString(total)}, and JoyID needs about ${ccc.fixedPointToString(left)} left over.`);
 }
 
 /** One ordinary transfer from the person's JoyID to this page's wallet, ready for them to approve. */
 async function joyTransfer(s: Saved, total: bigint) {
-  const { ccc, client, signer } = await pageWallet(s);
+  const { ccc, client, signer, home } = await pageWallet(s);
   const { CkbSigner } = await ckbLib();
   const me = { address: s.home, publicKey: s.joyid!.publicKey, keyType: s.joyid!.keyType };
   const joy = new CkbSigner(client, "Handover", joyConfig().logo, joyConfig().joyidAppURL, undefined, { get: async () => me, set: async () => {} });
@@ -363,7 +366,7 @@ async function joyTransfer(s: Saved, total: bigint) {
     await tx.completeFeeBy(joy);
   } catch (e) {
     console.error(e);
-    await enough(await joy.getBalance(), total);
+    await enough(await joy.getBalance(), total, home);
     throw new Error("Couldn't prepare that. Try again in a minute.");
   }
   return { client, joy, tx: await joy.prepareTransaction(tx) };
@@ -401,7 +404,7 @@ export async function addMoney(amount: bigint) {
   const { total } = await costOf(amount);
   if (s.kind === "joyid" && total > 0n) {
     const { client, home } = await pageWallet(s);
-    await enough(await client.getBalanceSingle(home), total);
+    await enough(await client.getBalanceSingle(home), total, home);
     sessionStorage.setItem(APPROVE, String(amount));
     location.assign(new URL("approve.html", location.href).href);
     return new Promise<never>(() => {});
