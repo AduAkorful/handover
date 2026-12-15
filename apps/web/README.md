@@ -249,8 +249,9 @@ On 2026-12-13, with the join-time draw:
 - In the browser, a funded gift that's never made (a test covers it: every pledge comes back).
 - A real phone, Safari and Firefox. No phone has scanned the QR code yet. Joining has been
   checked through the outside view on this computer, at phone size, and on the Vercel build
-  served by its own routing rules. It hasn't been deployed to Vercel yet. Large files (up to
-  10 MB) pass through Vercel on their way to the hub, and that size hasn't been tried there.
+  served by its own routing rules. It is deployed to Vercel now, but nobody has joined from a
+  phone there. Large files (up to 10 MB) pass through Vercel on their way to the hub, and that
+  size hasn't been tried there.
 - The opening animations with the window in front (the checks ran in a background pane,
   which skips animation frames).
 
