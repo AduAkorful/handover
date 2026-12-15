@@ -161,10 +161,6 @@ code and the recorded results, including the failed runs.
 
 ## Known limits
 
-- The app is live on testnet (Vercel, with the hub on Render). A circle has been started on it
-  and one full circle has been run on a local copy with scripted people, but no outside group
-  has used it. It hasn't been checked in Safari or Firefox, and a phone has only been tried in
-  the browser's phone-size view.
 - After a failed payment, a Fiber node avoids that channel for up to about 13 hours. The hub
   clears this with a probe when it pays a direct peer (`experiments/e12`). A maker further
   away can still go unpaid: the hub gives up after three quick tries and the backer is refunded.
