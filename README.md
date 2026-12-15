@@ -17,8 +17,8 @@ always forgets to send theirs. Handover deals with both:
 
 Built on [Fiber](https://github.com/nervosnetwork/fiber), CKB's payment channel network.
 
-> **Status:** a working prototype on CKB testnet, run from one computer. It is not a live
-> service: don't use it with real money.
+> **Status:** a working prototype, live at https://handover-circles.vercel.app on CKB testnet
+> with test money only. Don't use it with real money.
 
 ## What you can do
 
@@ -161,8 +161,10 @@ code and the recorded results, including the failed runs.
 
 ## Known limits
 
-- Circles have only been run on local testnet nodes. The app isn't deployed, and hasn't been
-  tried on a real phone, or in Safari or Firefox.
+- The app is live on testnet (Vercel, with the hub on Render). A circle has been started on it
+  and one full circle has been run on a local copy with scripted people, but no outside group
+  has used it. It hasn't been checked in Safari or Firefox, and a phone has only been tried in
+  the browser's phone-size view.
 - After a failed payment, a Fiber node avoids that channel for up to about 13 hours. The hub
   clears this with a probe when it pays a direct peer (`experiments/e12`). A maker further
   away can still go unpaid: the hub gives up after three quick tries and the backer is refunded.
