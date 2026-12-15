@@ -34,7 +34,8 @@ interface Saved {
   fiberKey: Hex;
   ckbKey: Hex;
   adding?: Adding;
-  leaving?: { sweep?: Hex };
+  /** `closing`: every connection being closed, each paying into this wallet before anything goes home. */
+  leaving?: { sweep?: Hex; closing?: Hex[] };
 }
 export type Phase = "starting" | "empty" | "arriving" | "opening" | "ready" | "returning" | "trouble";
 export interface Status { phase: Phase; ready: bigint; canReceive: bigint; note?: string }
@@ -276,22 +277,46 @@ async function step(): Promise<Status> {
 
 async function leave(s: Saved, channels: ChannelInfo[]): Promise<Status> {
   const back: Status = { phase: "returning", ready: 0n, canReceive: 0n };
+  const { ccc, client, signer, home } = await pageWallet(s);
+  // Closed into this page's own wallet, then sent home with whatever else is here in one payment.
+  // Fiber pays a closing only to a plain address, which a JoyID one isn't, and the change from
+  // adding money may be too small to go home on its own.
+  const own = (await signer.getRecommendedAddressObj()).script;
+  // One never agreed is dropped: nothing in it was signed, so nothing comes from it.
+  for (const c of channels.filter((c) => c.state === "NegotiatingFunding")) await call("abandon_channel", { channel_id: c.channelId });
+  channels = channels.filter((c) => c.state !== "NegotiatingFunding");
+  // Written down before closing, so nothing is sent home until each closing has paid in.
+  const closing = [...new Set([...(s.leaving!.closing ?? []), ...channels.map((c) => c.channelId)])];
+  if (closing.length !== (s.leaving!.closing ?? []).length) {
+    s.leaving = { ...s.leaving, closing };
+    await save(s);
+  }
   // Done here rather than on the click, so a page closed halfway carries on where it was.
   for (const c of channels.filter((c) => c.state === "ChannelReady")) {
-    await call("shutdown_channel", { channel_id: c.channelId, close_script: script((await pageWallet(s)).home), fee_rate: hex(1000n) });
+    await call("shutdown_channel", { channel_id: c.channelId, close_script: script(own), fee_rate: hex(1000n) });
   }
   if (channels.length) return back;
-  const { ccc, client, signer, home } = await pageWallet(s);
-  if (!s.leaving!.sweep && (await signer.getBalance()) >= smallest(home) + CKB / 1000n) {
-    const tx = ccc.Transaction.from({ outputs: [{ lock: home }] });
-    await tx.completeInputsAll(signer);
-    await tx.completeFeeChangeToOutput(signer, 0);
-    s.leaving = { sweep: await signer.sendTransaction(tx) };
-    await save(s);
+  // A connection is listed as closed before its closing is in a block, and only then is the money here.
+  if (closing.length) {
+    const { channels: all } = await call("list_channels", { include_closed: true });
+    for (const id of closing) {
+      const tx = all.find((c: any) => c.channel_id === id)?.shutdown_transaction_hash;
+      if (!tx || (await client.getTransaction(tx))?.status !== "committed") return back;
+    }
   }
   if (s.leaving!.sweep) {
     const t = await client.getTransaction(s.leaving!.sweep);
     if (t?.status !== "committed") return back;
+  }
+  // Checked again after each payment home, in case more turned up that it didn't include.
+  const left = await signer.getBalance();
+  if (left >= smallest(home) + CKB / 1000n) {
+    const tx = ccc.Transaction.from({ outputs: [{ lock: home }] });
+    await tx.completeInputsAll(signer);
+    await tx.completeFeeChangeToOutput(signer, 0);
+    s.leaving = { ...s.leaving, sweep: await signer.sendTransaction(tx) };
+    await save(s);
+    return back;
   }
   await store.delete(WALLET_KEY);
   localStorage.removeItem(FLAG);
