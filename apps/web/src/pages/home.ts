@@ -142,7 +142,7 @@ function welcome(ctx: Parameters<Page>[1]): Node[] {
       h("div", { class: "stack" },
         h("h1", null, "Make something for someone. Seal it. Open it together."),
         h("p", { class: "lede" }, "Everyone in a circle makes something for one other person, or all for the same one. It stays sealed until it opens for everyone at once. Nobody can peek, not even us."),
-        h("div", { class: "row", style: "margin-top:8px" }, h("a", { class: "btn", href: "#/new" }, icon("plus"), "Start a circle")),
+        h("div", { class: "row", style: "margin-top:8px" }, h("a", { class: "btn", href: "#/new" }, icon("plus"), "Start a circle"), h("a", { class: "btn plain", href: "#/about" }, "How it works")),
         h("p", { class: "note" }, icon("ring"), h("span", null, "Got an invite link? Open it, and you'll land on the circle's page."))),
       stage),
     h("div", { class: "sech" }, h("h2", null, "Pick one to start")),
