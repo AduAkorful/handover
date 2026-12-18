@@ -60,5 +60,6 @@ export const settings: Page = async (_, ctx) => {
           location.reload();
         }, { class: "alt", errEl: bErr }))),
     walletSettings(),
+    h("p", { class: "muted", style: "margin-top:22px" }, "New to Handover? ", h("a", { href: "#/about" }, "Read how it works"), "."),
   ];
 };
