@@ -165,6 +165,10 @@ code and the recorded results, including the failed runs.
   clears this with a probe when it pays a direct peer (`experiments/e12`). A maker further
   away can still go unpaid: the hub gives up after three quick tries and the backer is refunded.
 - The app's keys are stored unprotected in the browser.
+- Circles run without members' browsers open, but a member's money doesn't: their wallet is a
+  payment node inside the page, and it only moves while Handover is open. A returned promise
+  reaches them the next time they open it. A browser left closed past a promise's expiry hasn't
+  been tested.
 - Everyone's app has to be open at some point during the draw, because each phone takes a turn.
 - The code hasn't had a security audit.
 
