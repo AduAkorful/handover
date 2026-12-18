@@ -59,7 +59,7 @@ export const about: Page = async () => [
       ["Handover is a working prototype on CKB testnet. It uses test money only. ", b("Don't use real money.")],
       ["It's built on Fiber, CKB's payment channel network. Promises and payouts move over Fiber, and the draw's record is on CKB."],
       ["Wallets are JoyID, which opens with your fingerprint or face. You don't run anything yourself."],
-      ["It hasn't had a security audit, and no outside group has used it yet."],
+      ["It hasn't had a security audit yet."],
       ["Your keys are kept in your browser, unprotected. Save a backup file in Settings so a new browser can open your circles."]),
     p("All rights reserved.")),
 
