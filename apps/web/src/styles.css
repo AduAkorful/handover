@@ -158,7 +158,7 @@ nav.tabs { display: flex; gap: 4px; margin-left: 12px; }
 .picker .av { width: 72px; height: 72px; font-size: 26px; }
 .picker .av.none { background: var(--card2); color: var(--muted); border-style: dashed; }
 .picker .err:empty { display: none; }
-main { max-width: 1240px; margin: 0 auto; padding: 8px max(16px, 4vw) 120px; display: block; }
+main { max-width: 1240px; margin: 0 auto; padding: 8px max(16px, 4vw) 28px; display: block; }
 .tabbar { display: none; }
 
 /* ---------- common pieces ---------- */
@@ -508,3 +508,15 @@ details[open] > summary { margin-bottom: 10px; }
 @media (max-width: 340px) {
   .logo span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
+
+/* ---------- about ---------- */
+.foot { max-width: 1240px; margin: 0 auto; padding: 0 max(16px, 4vw) 56px; font-size: 14px; }
+.foot a { color: var(--muted); }
+.foot a:hover { color: var(--ink); }
+.about { gap: 10px; }
+.about + .about { margin-top: 34px; }
+.about p { margin: 0; max-width: 62ch; }
+.plainlist { margin: 0; padding-left: 22px; display: grid; gap: 10px; max-width: 62ch; }
+.about-head, .about-go { max-width: 720px; margin-left: auto; margin-right: auto; }
+.about-go { margin-top: 34px; display: flex; flex-wrap: wrap; gap: 10px; }
+@media (max-width: 899px) { .foot { padding-bottom: 96px; } }
