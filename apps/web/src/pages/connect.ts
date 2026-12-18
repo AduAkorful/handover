@@ -173,7 +173,7 @@ function walletDetails(c: Connection) {
     h("p", { style: "margin:0" }, homeAmount().el, ` in your ${home}`),
     addressRow(c),
     h("p", { class: "small muted", style: "margin:0" }, `Disconnecting sends everything back to your ${home}, less small network fees. If you've added money, keep Handover open for the few minutes that takes.`),
-    h("p", { class: "small muted", style: "margin:0" }, "Your money in Handover is kept in this browser. Open Handover around a circle's dates so it can move, and disconnect before clearing this browser's data."),
+    h("p", { class: "small muted", style: "margin:0" }, "Your money in Handover is kept in this browser, and only moves while Handover is open. Circles run on their dates without you, but a returned promise reaches your wallet the next time you open Handover. Disconnect before clearing this browser's data."),
     err,
   ];
   const out = action("Disconnect wallet", async () => {
