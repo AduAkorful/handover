@@ -3,6 +3,7 @@
 import { onChange, startTicker } from "./circles.ts";
 import { h, hue, icon, message, toast } from "./dom.ts";
 import { clockOff, isLocal, myName, syncHub } from "./env.ts";
+import { about } from "./pages/about.ts";
 import { ask, profile, receipt, request, requests } from "./pages/buyer.ts";
 import { circlePage } from "./pages/circle.ts";
 import { walletButton } from "./pages/connect.ts";
@@ -38,6 +39,7 @@ const routes: [RegExp, Page, string][] = [
   [/^\/money$/, money, "money"],
   [/^\/proof(?:\/([A-Za-z0-9_-]+))?$/, proof, "money"],
   [/^\/settings$/, settings, "settings"],
+  [/^\/about$/, about, "about"],
   [/^\/makers$/, studio, "makers"],
   [/^\/studio$/, studio, "makers"],
   [/^\/requests$/, requests, "makers"],
