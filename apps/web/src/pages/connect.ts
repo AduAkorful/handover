@@ -26,7 +26,7 @@ const addressRow = (c: Connection) => h("div", { class: "addr" },
   h("span", { class: "grow" }, h("span", { class: "small muted" }, `${c.kind === "joyid" ? "JoyID" : "Test wallet"} address`), h("br"), h("span", { title: c.home }, short(c.home))),
   copyButton(c.home, "Copy address"));
 
-export const connectButton = () => h("button", { class: "btn sm", type: "button", onclick: connect }, "Connect wallet");
+export const connectButton = () => h("button", { class: "btn sm", type: "button", onclick: connect }, "Connect", h("span", { class: "more" }, " wallet"));
 
 export function connect() {
   const err = h("p", { class: "err", role: "alert" });
